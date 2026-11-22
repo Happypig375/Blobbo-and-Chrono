@@ -1588,12 +1588,11 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1920,1080 Split
                         |> Array.map (fun line -> line.Replace ("/>", ""))
                         |> Array.map (fun line -> line.Replace ("\"", ""))
                         |> Array.map (fun line -> line.Trim ())
-                    let fsprojDllFilePaths = // TODO: see if we can pull these from the fsproj as well...
-                        [|"../Nu.Dependencies/AssimpNet/netstandard2.1/AssimpNet.dll"
-                          "../Nu.Dependencies/BulletSharpPInvoke/netstandard2.1/BulletSharp.dll"
-                          "../Nu.Dependencies/TiledSharp/lib/netstandard2.0/TiledSharp.dll"|]
-                    let fsprojProjectLines = // TODO: see if we can pull these from the fsproj as well...
-                        [|"#r \"../../../../../Nu/Nu.Math/bin/" + Constants.Engine.BuildName + "/" + Constants.Engine.TargetFramework + "/Nu.Math.dll\""
+                    let fsprojDllLines = // TODO: see if we can pull these from the fsproj as well...
+                        [|"#r \"AssimpNet.dll\""
+                          "#r \"BulletSharp.dll\""
+                          "#r \"TiledSharp.dll\""
+                          "#r \"../../../../../Nu/Nu.Math/bin/" + Constants.Engine.BuildName + "/" + Constants.Engine.TargetFramework + "/Nu.Math.dll\""
                           "#r \"../../../../../Nu/Nu.Pipe/bin/" + Constants.Engine.BuildName + "/" + Constants.Engine.TargetFramework + "/Nu.Pipe.dll\""
                           "#r \"../../../../../Nu/Nu/bin/" + Constants.Engine.BuildName + "/" + Constants.Engine.TargetFramework + "/Nu.dll\""|]
                     let fsprojFsFilePaths =
@@ -1618,8 +1617,7 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1920,1080 Split
                         |> String.join ";" // combine all of them since we can't tell which is which
                     let fsxFileString =
                         String.Join ("\n", Array.map (fun (nugetPath : string) -> "#r \"" + nugetPath + "\"") fsprojNugetPaths) + "\n" +
-                        String.Join ("\n", Array.map (fun (filePath : string) -> "#r \"../../../" + filePath + "\"") fsprojDllFilePaths) + "\n" +
-                        String.Join ("\n", fsprojProjectLines) + "\n" +
+                        String.Join ("\n", fsprojDllLines) + "\n" +
                         String.Join ("\n", Array.map (fun (filePath : string) -> "#load \"../../../" + filePath + "\"") fsprojFsFilePaths)
 
                     // dispose of existing fsi eval session
