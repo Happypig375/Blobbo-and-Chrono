@@ -12,7 +12,17 @@ open Nu
 open Nu.Gaia
 module Program =
 
-    let [<EntryPoint; STAThread>] main _ =
+    let private run () =
         Directory.SetCurrentDirectory AppContext.BaseDirectory
         let (gaiaState, targetDir, plugin) = Nu.initPlus (fun () -> Gaia.selectNuPlugin (GaiaPlugin ()))
         Gaia.run gaiaState targetDir plugin
+
+    let [<EntryPoint; STAThread>] main args =
+        match args with
+        | [|"--develop"; source|] ->
+            GaiaDevelopment.run (Path.GetFullPath source)
+            Constants.Engine.ExitCodeSuccess
+        | [|"--development-preview"; projectPath; port|] when Console.IsInputRedirected ->
+            GaiaDevelopment.configure projectPath (int port)
+            run ()
+        | _ -> run ()

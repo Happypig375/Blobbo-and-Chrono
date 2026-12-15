@@ -135,6 +135,7 @@ module GaiaMcp =
     let mutable private Settings = McpSettings.defaultSettings // NOTE: replaced whole, so read safely off thread.
     let mutable private Tools = Array.empty<Tool> // NOTE: replaced whole, so read safely off thread.
     let private Calls = ConcurrentQueue<McpToolCall> ()
+    let mutable private Retiring = false
     let private Clients = ConcurrentDictionary<string, McpClient> ()
     let private Servers = ConcurrentDictionary<McpServer, unit> HashIdentity.Reference
     let private Sessions = ConcurrentDictionary<string, McpSession> ()
@@ -444,13 +445,25 @@ module GaiaMcp =
     let enqueueCall clientName toolName (arguments : IDictionary<string, JsonElement>) (cancellationToken : CancellationToken) =
         let completion = TaskCompletionSource<CallToolResult> TaskCreationOptions.RunContinuationsAsynchronously
         cancellationToken.Register (fun () -> completion.TrySetCanceled () |> ignore<bool>) |> ignore<CancellationTokenRegistration>
-        Calls.Enqueue
-            { CallClientName = clientName
-              CallToolName = toolName
-              Arguments = arguments
-              StartTime = DateTimeOffset.Now
-              Completion = completion }
+        lock Calls (fun () ->
+            if Retiring then
+                completion.TrySetResult (makeCallToolError "Gaia is closing. Reconnect to the replacement editor.") |> ignore<bool>
+            else
+                Calls.Enqueue
+                    { CallClientName = clientName
+                      CallToolName = toolName
+                      Arguments = arguments
+                      StartTime = DateTimeOffset.Now
+                      Completion = completion })
         completion.Task
+
+    /// Close admission only when no queued request would be lost. The main thread checks ongoing calls.
+    let tryRetire () =
+        lock Calls (fun () ->
+            if Calls.IsEmpty then
+                Retiring <- true
+                true
+            else false)
 
     /// Attempt to take the next MCP tool call that awaits the main thread, skipping any that were cancelled.
     let rec tryDequeueCall () =

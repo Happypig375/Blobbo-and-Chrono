@@ -3305,9 +3305,12 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
         let result =
             match getMcpToolEntries world |> List.tryFind (fun (tool, _, _) -> tool.McpToolName = call.CallToolName) with
             | Some (tool, snapshotted, _) when settings.AccessEnabled tool.McpToolAccess && not (settings.ToolsDisabled.Contains tool.McpToolName) ->
-                if tool.McpToolAccess = McpRead || not (modal ()) then
+                if GaiaDevelopment.isPreview () && call.CallToolName <> "get_editor_state" then
+                    McpError "Only get_editor_state is available during development preview."
+                elif tool.McpToolAccess = McpRead || not (modal ()) then
                     match GaiaMcp.tryMakeArguments tool call.Arguments with
                     | Right arguments ->
+                        if tool.McpToolAccess <> McpRead then GaiaDevelopment.retain ()
                         if snapshotted then snapshot (McpCall tool.McpToolName) world
                         McpClientNameCurrent <- call.CallClientName
                         let result = try tool.McpToolRun arguments world with exn -> McpError ("Tool failed due to: " + scstring exn)
@@ -3325,7 +3328,11 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
             | None -> McpError ("No tool '" + call.CallToolName + "' exists.")
         match result with
         | McpContinuation continuation -> McpCallCurrentOpt <- Some (call, continuation, pastsBefore)
-        | _ -> completeMcpCall call pastsBefore result
+        | _ ->
+            completeMcpCall call pastsBefore result
+            match result with
+            | McpText _ when call.CallToolName = "get_editor_state" -> GaiaDevelopment.noteProbe ()
+            | _ -> ()
         if call.CallToolName = "reload_code" then publishMcpTools world // NOTE: the project's tools may have changed.
 
     let private updateMcp (world : World) =
@@ -3397,10 +3404,13 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
 
     let selectNuPlugin gaiaPlugin =
         let gaiaState =
-            try if File.Exists Constants.Gaia.StateFilePath
-                then scvalue (File.ReadAllText Constants.Gaia.StateFilePath)
-                else GaiaState.defaultState
-            with _ -> GaiaState.defaultState
+            match GaiaDevelopment.tryGetSession () with
+            | Some session -> { GaiaState.defaultState with ProjectDllPath = session.ProjectPath }
+            | None ->
+                try if File.Exists Constants.Gaia.StateFilePath
+                    then scvalue (File.ReadAllText Constants.Gaia.StateFilePath)
+                    else GaiaState.defaultState
+                with _ -> GaiaState.defaultState
         let gaiaDirectory = Directory.GetCurrentDirectory ()
         match trySelectTargetDirAndMakeNuPluginFromFilePathOpt gaiaState.ProjectDllPath with
         | Right (Some (filePath, targetDir, plugin)) ->
@@ -6828,7 +6838,7 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
                 RecoverableExceptionOpt <- None
             ImGui.EndPopup ()
 
-    let private imGuiProcess (world : World) =
+    let private imGuiEditor (world : World) =
 
         // reference old world state
         let worldStateOld = world.CurrentState
@@ -7006,6 +7016,55 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
 
         // exception handling dialog
         | Some exn -> imGuiExceptionDialog exn worldStateOld world
+
+    let private imGuiDevelopmentPreview world =
+        updateMcp world
+        ImGui.SetNextWindowSize (v2 650.0f 250.0f, ImGuiCond.Appearing)
+        if ImGui.Begin "Development preview" then
+            ImGui.Text "Approve the client and call get_editor_state to open the editor."
+            ImGui.Text (GaiaMcp.getUrl ())
+            for client in GaiaMcp.getClients () do
+                if client.Standing.IsMcpClientPending then
+                    ImGui.PushID client.McpClientName
+                    ImGui.Text (client.McpClientName + " " + client.ClientVersion)
+                    ImGui.SameLine ()
+                    if ImGui.SmallButton "Approve" then GaiaMcp.approveClient client.McpClientName
+                    ImGui.PopID ()
+        ImGui.End ()
+
+    let private imGuiProcess (world : World) =
+        match GaiaDevelopment.tryGetSession () with
+        | None -> imGuiEditor world
+        | Some session ->
+            if GaiaDevelopment.isPreview () then imGuiDevelopmentPreview world
+            else
+                let io = ImGui.GetIO ()
+                if io.MouseWheel <> 0.0f || io.MouseWheelH <> 0.0f ||
+                   ImGui.IsMouseClicked ImGuiMouseButton.Left || ImGui.IsMouseClicked ImGuiMouseButton.Right ||
+                   ImGui.IsMouseClicked ImGuiMouseButton.Middle ||
+                   Seq.exists (fun key -> ImGui.IsKeyPressed (enum<ImGuiKey> key, false))
+                       (seq { int ImGuiKey.NamedKey_BEGIN .. int ImGuiKey.AppForward }) then
+                    GaiaDevelopment.retain ()
+                imGuiEditor world
+            let getContext () =
+                let state = makeGaiaState "" (Some ProjectEditMode) false world
+                let context =
+                    [printGaiaState state; getAddressStr SelectedScreen; getAddressStr SelectedGroup
+                     AssetGraphStr; OverlayerStr] @ (SelectedEntities |> Seq.map getAddressStr |> Seq.sort |> List.ofSeq)
+                let bytes = Text.Json.JsonSerializer.SerializeToUtf8Bytes context
+                Convert.ToHexString (Security.Cryptography.SHA256.HashData bytes)
+            let tryRetire () =
+                not (World.getImperative world || world.TimeAdvancing || modal () || ImGui.IsAnyItemActive ()) &&
+                Pasts.IsEmpty && Futures.IsEmpty && McpCallCurrentOpt.IsNone &&
+                ChatInputStr = "" && InteractiveInputStr = "" && not (GaiaChat.getBusy ()) &&
+                Array.isEmpty (GaiaChat.getEntries ()) && Array.isEmpty (GaiaChat.getPermissions ()) &&
+                GaiaMcp.tryRetire ()
+            let markReady context =
+                if ProjectDllPath <> session.ProjectPath || modal () || not (GaiaMcp.getRunning ()) then
+                    failwith "Development preview could not open the requested project."
+                let editor = (Assembly.GetExecutingAssembly ()).Location
+                GaiaDevelopment.markReady AppContext.BaseDirectory editor typeof<World>.Assembly.Location ProjectDllPath context
+            if GaiaDevelopment.update session getContext markReady tryRetire then World.exit world
 
     let private imGuiRender (world : World) =
 
@@ -7195,6 +7254,10 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
         FsiSession <- Shell.FsiEvaluationSession.Create (FsiConfig, FsiArgs, FsiInStream, FsiOutStream, FsiErrorStream)
         let gaiaDirPath = PathF.GetDirectoryName (Assembly.GetExecutingAssembly ()).Location
         GaiaMcp.loadSettings (gaiaDirPath + "/" + Constants.Gaia.McpSettingsFilePath)
+        match GaiaDevelopment.tryGetSession () with
+        | Some session ->
+            GaiaMcp.setSettings { McpSettings.defaultSettings with Port = session.Port; AutoStart = true }
+        | None -> ()
         if (GaiaMcp.getSettings ()).AutoStart then GaiaMcp.tryStart ()
         publishMcpTools world
         let result = runWithCleanUpAndErrorProtection (Some ignore) world
