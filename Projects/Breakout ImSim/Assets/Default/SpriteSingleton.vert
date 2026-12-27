@@ -15,7 +15,7 @@ struct SpriteVertStruct
     vec4 texCoords4;
 };
 
-layout(set = 0, binding = 0) uniform SpriteVertUniform { SpriteVertStruct sprite; };
+layout(set = 0, binding = 0) uniform SpriteVertUniform { SpriteVertStruct vertexSprite; };
 
 layout(location = 0) in vec2 position;
 
@@ -25,6 +25,6 @@ void main()
 {
     int vertexId = gl_VertexIndex % VERTS;
     vec4 filt = FILTERS[vertexId];
-    gl_Position = sprite.modelViewProjection * vec4(position.x, position.y, 0, 1);
-    texCoordsOut = vec2(sprite.texCoords4.x * filt.x + sprite.texCoords4.z * filt.z, sprite.texCoords4.y * filt.y + sprite.texCoords4.w * filt.w);
+    gl_Position = vertexSprite.modelViewProjection * vec4(position.x, position.y, 0, 1);
+    texCoordsOut = vec2(vertexSprite.texCoords4.x * filt.x + vertexSprite.texCoords4.z * filt.z, vertexSprite.texCoords4.y * filt.y + vertexSprite.texCoords4.w * filt.w);
 }
