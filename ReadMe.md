@@ -32,6 +32,8 @@ Look here to get started with your own project in Nu -
 
 [API Documentation](https://bryanedds.github.io/Nu/) - a basic API reference.
 
+[Sampling behind forward glass](Nu/Nu/Render/ForwardGlass.md) - a depth-aware shader example and a visual check in Gaia.
+
 Some Media on the Nu Game Engine
 ================================
 
