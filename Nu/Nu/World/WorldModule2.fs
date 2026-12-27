@@ -1962,12 +1962,24 @@ module WorldModule2 =
                                 let sectionRadius = ceil (sectionRadius * 16.0f) / 16.0f // quantize to keep the size stable under float noise
                                 (sectionCenterWorld, sectionRadius)|]
 
+                        // fit each section inside the shader's usable area even after snapping the center
+                        let shadowResolution = max 1 world.GeometryViewport.ShadowCascadeResolution.X
+                        let inset = Constants.Render.ShadowCascadeSeamTexels + Constants.Render.ShadowCascadeSnapTexels
+                        let sectionPadding =
+                            if shadowResolution > inset * 2 then single shadowResolution / single (shadowResolution - inset * 2)
+                            else
+                                Log.warnOnce "Shadow cascade resolution too low to reserve the edge inset."
+                                1.0f
+
                         // compute cull frustum
                         // NOTE: cascade spheres reach past the cutoff at the frustum's far corners, so the cull volume reaches
                         // as far as they do, and further in depth to include casters toward the light (which get pancaked onto
                         // cascade near planes).
                         let cascadeDepthExtension = shadowFarDistance * Constants.Render.ShadowCascadeDepthExtension
-                        let cullReach = sections |> Array.map (fun (center, radius) -> (center - shadowOrigin).Magnitude + radius) |> Array.max
+                        let cullReach =
+                            sections
+                            |> Array.map (fun (center, radius) -> (center - shadowOrigin).Magnitude + radius * sectionPadding)
+                            |> Array.max
                         let cullWidth = cullReach * 2.0f
                         let cullView = Matrix4x4.CreateLookAt (shadowOrigin, shadowOrigin + shadowForward, shadowUp)
                         let cullProjection = Matrix4x4.CreateOrthographic (cullWidth, cullWidth, -cascadeDepthExtension - cullReach, cascadeDepthExtension + cullReach)
@@ -2005,8 +2017,8 @@ module WorldModule2 =
                                 // don't shimmer as the eye translates
                                 // https://learn.microsoft.com/en-us/windows/win32/dxtecharts/common-techniques-to-improve-shadow-depth-maps
                                 let (sectionCenterWorld, sectionRadius) = sections[i]
-                                let shadowResolution = world.GeometryViewport.ShadowCascadeResolution
-                                let shadowTexelSize = sectionRadius * 2.0f / single shadowResolution.X
+                                let sectionExtent = sectionRadius * sectionPadding
+                                let shadowTexelSize = sectionExtent * 2.0f / single shadowResolution
                                 let lightView = Matrix4x4.CreateLookAt (v3Zero, shadowForward, shadowUp)
                                 let sectionCenterLight = sectionCenterWorld.Transform lightView
                                 let sectionCenterLightSnapped =
@@ -2023,14 +2035,14 @@ module WorldModule2 =
                                 let sectionDepthNear = -sectionRadius - cascadeDepthExtension
                                 let sectionProjectionOrtho =
                                     Matrix4x4.CreateOrthographicOffCenter
-                                        (-sectionRadius, sectionRadius, -sectionRadius, sectionRadius, sectionDepthNear, sectionDepthNear + cascadeDepthScale)
+                                        (-sectionExtent, sectionExtent, -sectionExtent, sectionExtent, sectionDepthNear, sectionDepthNear + cascadeDepthScale)
 
                                 // compute this cascade's cull frustum - its square in light space, reaching toward the light by
                                 // the gather extent (since casters there can shadow it) and ending at the far side of its
                                 // sphere (since nothing beyond can shadow inside it)
                                 let cascadeCullProjection =
                                     Matrix4x4.CreateOrthographicOffCenter
-                                        (-sectionRadius, sectionRadius, -sectionRadius, sectionRadius, -sectionRadius - cascadeDepthExtension, sectionRadius)
+                                        (-sectionExtent, sectionExtent, -sectionExtent, sectionExtent, -sectionRadius - cascadeDepthExtension, sectionRadius)
                                 let cascadeCullFrustum = Frustum (sectionViewOrtho * cascadeCullProjection)
 
                                 // cull the gathered casters to this cascade so smaller cascades don't draw everything, keeping
