@@ -447,7 +447,10 @@ module SdlDeps =
                              ", SDL_image " + sdlVersionToString (SDL3_image.IMG_Version ()) +
                              ".")
                         GamepadState.init ()
-                        let destroy () = destroy (); SdlEvents.cleanUp ()
+                        let destroy () =
+                            GamepadState.cleanUp ()
+                            destroy ()
+                            SdlEvents.cleanUp ()
                         Right { WindowOpt = Some window; Config = sdlConfig; Destroy = destroy }
 
     /// An empty SdlDeps.

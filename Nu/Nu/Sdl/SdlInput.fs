@@ -355,9 +355,21 @@ module GamepadState =
             GamepadButtonStatesPrevious[i] <- GamepadButtonStatesCurrent[i]
             GamepadButtonStatesCurrent[i] <- buttonState
 
-    /// Get the number of open gamepads.
+    /// Forget gamepad handles before SDL closes them.
+    let internal cleanUp () =
+        Gamepads <- [||]
+        GamepadButtonStatesPrevious <- [||]
+        GamepadButtonStatesCurrent <- [||]
+
+    /// Get the number of gamepad slots assigned at initialization, including disconnected slots.
     let internal getGamepadCount () =
         Array.length Gamepads
+
+    /// Check whether the gamepad at the given polling index is still connected.
+    let internal isGamepadConnected index =
+        index >= 0 && index < Gamepads.Length &&
+        not (NativePtr.isNullPtr Gamepads[index]) &&
+        (SDL3.SDL_GamepadConnected Gamepads[index] |> SDLBool.op_Implicit)
 
     /// Attempt to get the polling index of the open gamepad with the given SDL joystick instance id.
     let internal tryGetIndex (joystickId : SDL_JoystickID) =
