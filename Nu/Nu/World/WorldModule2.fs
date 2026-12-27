@@ -2152,6 +2152,33 @@ module WorldModule2 =
             World.processPhysics3d world
             World.processPhysics2d world
 
+        static member private paceFrame (world : World) =
+
+            // sample the host once, keeping its deadline independent of the restarting frame timer
+            let deadlineOpt =
+                match AmbientState.getFrameDeadlineProviderOpt world.AmbientState with
+                | Some provider -> ValueSome (provider ())
+                | None -> ValueNone
+            let frameTimeMinimum = GameTime.DesiredFrameTimeMinimum
+            let inline getTimeToSleep () =
+                match deadlineOpt with
+                | ValueSome deadline ->
+                    let now = Stopwatch.GetTimestamp ()
+                    if deadline <= now then 0.0 else double (deadline - now) / double Stopwatch.Frequency
+                | ValueNone -> frameTimeMinimum - world.Timers.MainThreadTimer.Elapsed.TotalSeconds
+
+            // sleep in progressively shorter intervals, yielding near the target
+            GcStallProfiler.beginIdle ()
+            try
+                let mutable timeToSleep = getTimeToSleep ()
+                while timeToSleep > 0.0 do
+                    if timeToSleep > 0.008 then Thread.Sleep 7
+                    elif timeToSleep > 0.004 then Thread.Sleep 3
+                    elif timeToSleep > 0.002 then Thread.Sleep 1
+                    else Thread.Yield () |> ignore<bool>
+                    timeToSleep <- getTimeToSleep ()
+            finally GcStallProfiler.endIdle ()
+
         /// Clean up the resources held by the world.
         static member cleanUp (world : World) =
             for screen in World.getScreens world do World.destroyScreen screen world
@@ -2288,15 +2315,7 @@ module WorldModule2 =
 
                                                                         // pace frame when enabled
                                                                         if world.FramePacing then
-                                                                            let frameTimeMinimum = GameTime.DesiredFrameTimeMinimum
-                                                                            GcStallProfiler.beginIdle ()
-                                                                            while world.Timers.MainThreadTimer.Elapsed.TotalSeconds < frameTimeMinimum do
-                                                                                let timeToSleep = frameTimeMinimum - world.Timers.MainThreadTimer.Elapsed.TotalSeconds
-                                                                                if timeToSleep > 0.008 then Thread.Sleep 7
-                                                                                elif timeToSleep > 0.004 then Thread.Sleep 3
-                                                                                elif timeToSleep > 0.002 then Thread.Sleep 1
-                                                                                else Thread.Yield () |> ignore<bool>
-                                                                            GcStallProfiler.endIdle ()
+                                                                            World.paceFrame world
 
                                                                     // process main thread timer
                                                                     world.Timers.MainThreadTimer.Restart ()

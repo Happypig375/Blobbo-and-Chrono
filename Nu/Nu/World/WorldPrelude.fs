@@ -935,6 +935,7 @@ module internal AmbientState =
               ScaledTimeAccumulator : double
               TickWatch : Stopwatch
               TickDeltaOverride : int64 option
+              FrameDeadlineProviderOpt : (unit -> int64) option
               DateDelta : TimeSpan
               TickDeltaPrevious : int64
               DateTime : DateTimeOffset
@@ -968,6 +969,12 @@ module internal AmbientState =
 
     let internal setFramePacing framePacing (state : _ AmbientState) =
         { state with Flags = if framePacing then state.Flags ||| FramePacingMask else state.Flags &&& ~~~FramePacingMask }
+
+    let internal getFrameDeadlineProviderOpt state =
+        state.FrameDeadlineProviderOpt
+
+    let internal setFrameDeadlineProviderOpt providerOpt state =
+        { state with FrameDeadlineProviderOpt = providerOpt }
 
     let internal getUpdatingSimulants (state : _ AmbientState) =
         state.UpdatingSimulants
@@ -1331,6 +1338,7 @@ module internal AmbientState =
           ScaledTimeAccumulator = 0.0
           TickWatch = if timeAdvancing then Stopwatch.StartNew () else Stopwatch ()
           TickDeltaOverride = tickDeltaOverride
+          FrameDeadlineProviderOpt = None
           DateDelta = TimeSpan.Zero
           TickDeltaPrevious = 0L
           DateTime = DateTime.Now

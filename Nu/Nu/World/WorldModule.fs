@@ -196,6 +196,11 @@ module WorldModule =
         static member setFramePacing clockPacing (world : World) =
             World.mapAmbientState (AmbientState.setFramePacing clockPacing) world
 
+        /// Supply an absolute Stopwatch.GetTimestamp deadline once per paced frame, or None for the usual minimum
+        /// frame time. A past deadline skips the wait. The host should reset its schedule on resume or rate changes.
+        static member setFrameDeadlineProviderOpt providerOpt (world : World) =
+            World.mapAmbientState (AmbientState.setFrameDeadlineProviderOpt providerOpt) world
+
         /// Check that we're in the portion of the frame when simulants are being updated.
         static member internal getUpdatingSimulants (world : World) =
             AmbientState.getUpdatingSimulants world.AmbientState

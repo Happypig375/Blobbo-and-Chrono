@@ -46,6 +46,44 @@ module WorldTests =
         Assert.IsTrue (stopwatch.Elapsed.TotalSeconds < 10.0)
         World.cleanUp world
 
+    let [<Test>] ``Frame pacing samples the host once per eligible frame and waits until its deadline.`` () =
+
+        // install a host schedule on a paced world
+        Nu.init ()
+        let config = { WorldConfig.defaultConfig with Accompanied = true; FramePacing = true }
+        let world = World.makeStub (constant None) config (TestPlugin ())
+        let runTo update =
+            World.runWithoutCleanUp (fun world -> world.UpdateTime < update) ignore ignore ignore ignore ignore (Some ignore) world |> ignore
+        let mutable calls = 0
+        let mutable deadline = 0L
+        let provideDeadline () =
+            calls <- inc calls
+            deadline <- if calls = 1 then Stopwatch.GetTimestamp () + Stopwatch.Frequency / 50L else 0L
+            deadline
+        World.setFrameDeadlineProviderOpt (Some provideDeadline) world
+        try
+
+            // the first frame starts the timer, the second must reach the host deadline
+            runTo 1L
+            Assert.Equal (0, calls)
+            runTo 2L
+            Assert.Equal (1, calls)
+            Assert.IsTrue (Stopwatch.GetTimestamp () >= deadline)
+
+            // a missed deadline does not cause another query
+            runTo 3L
+            Assert.Equal (2, calls)
+
+            // tick overrides bypass the host, and clearing the provider restores normal pacing
+            World.setTickDeltaOverride (Some 1L) world
+            runTo 4L
+            Assert.Equal (2, calls)
+            World.setTickDeltaOverride None world
+            World.setFrameDeadlineProviderOpt None world
+            runTo 5L
+            Assert.Equal (2, calls)
+        finally World.cleanUp world
+
     let [<Test>] ``Simulated keyboard keys are pressed, held and released without a window.`` () =
         Nu.init ()
         let world = World.makeStub (constant None) { WorldConfig.defaultConfig with Accompanied = true } (TestPlugin ())
