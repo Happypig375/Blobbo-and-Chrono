@@ -1912,7 +1912,7 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
         | Right (group, groupDescriptor) ->
             let worldStateOld = world.CurrentState
             try if not (group.GetExists world) || group.GetProtection world = Unprotected then
-                    if group.GetExists world then World.destroyGroupImmediate SelectedGroup world
+                    if group.GetExists world then World.destroyGroupImmediate group world
                     let group = World.readGroup groupDescriptor None SelectedScreen world
                     GroupWorldStates <- Map.add group world.CurrentState GroupWorldStates
                     EntityModificationsOpt <- None // NOTE: nothing is modified against the new baseline.
