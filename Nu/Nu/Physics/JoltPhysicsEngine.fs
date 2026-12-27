@@ -77,6 +77,7 @@ type [<Struct>] private BodyUserData =
 
 type private VehicleTireState =
     { VehicleController : WheeledVehicleController // NOTE: held so its tire callback stays registered.
+      VehicleTireImpulseScales : struct (single * single) array
       VehicleWheelSlips : Vector2 array } // the greatest longitudinal and lateral slip of each wheel during a step
 
 type [<Struct>] private BodyConstraintEvent =
@@ -982,18 +983,24 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
             physicsEngine.PhysicsContext.AddConstraint vehicleConstraint
 
             // track tire slip through the tire impulse callback, which is the only place Jolt exposes it, computing
-            // the same tire impulses as Jolt's default callback. since the callback is made several times per step
+            // Jolt's default limits before applying the wheel's scales. since the callback is made several times per step
             // with slip that can vary between them, the greatest slip of the step is kept.
             let vehicleController = vehicleConstraint.GetController<WheeledVehicleController> ()
             let wheelSlips = Array.zeroCreate<Vector2> vehicleConstraint.WheelsCount
+            let scales = Array.create vehicleConstraint.WheelsCount (struct (1.0f, 1.0f))
             let tireMaxImpulseCallback =
                 WheeledVehicleController.TireMaxImpulseCallback (fun wheelIndex longitudinalImpulse lateralImpulse suspensionImpulse longitudinalFriction lateralFriction longitudinalSlip lateralSlip _ ->
-                    longitudinalImpulse <- longitudinalFriction * suspensionImpulse
-                    lateralImpulse <- lateralFriction * suspensionImpulse
+                    let struct (longitudinalScale, lateralScale) = scales[int wheelIndex]
+                    longitudinalImpulse <- longitudinalFriction * suspensionImpulse * longitudinalScale
+                    lateralImpulse <- lateralFriction * suspensionImpulse * lateralScale
                     let wheelSlip = wheelSlips[int wheelIndex]
                     wheelSlips[int wheelIndex] <- v2 (max wheelSlip.X (abs longitudinalSlip)) (max wheelSlip.Y (abs lateralSlip)))
             vehicleController.SetTireMaxImpulseCallback tireMaxImpulseCallback
-            physicsEngine.VehicleTireStates.Add (bodyId, { VehicleController = vehicleController; VehicleWheelSlips = wheelSlips })
+            let tireState =
+                { VehicleController = vehicleController
+                  VehicleTireImpulseScales = scales
+                  VehicleWheelSlips = wheelSlips }
+            physicsEngine.VehicleTireStates.Add (bodyId, tireState)
 
             // register step listener
             physicsEngine.PhysicsContext.AddStepListener vehicleConstraint
@@ -1454,6 +1461,23 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
             wheeledVehicleController.HandBrakeInput <- setBodyVehicleHandBrakeInputMessage.HandBrakeInput
         | (false, _) -> ()
 
+    static member private setBodyVehicleTireImpulseScales (message : SetBodyVehicleTireImpulseScalesMessage) physicsEngine =
+        match physicsEngine.VehicleTireStates.TryGetValue message.BodyId with
+        | (true, tireState) ->
+
+            // validate every wheel before changing the scales used by the callback
+            let scales = message.TireImpulseScales
+            if isNull scales || scales.Length <> tireState.VehicleTireImpulseScales.Length then
+                invalidArg (nameof scales) "Expected one tire impulse scale pair per wheel."
+            for struct (longitudinal, lateral) in scales do
+                if not (Single.IsFinite longitudinal && longitudinal >= 0.0f && Single.IsFinite lateral && lateral >= 0.0f) then
+                    invalidArg (nameof scales) "Tire impulse scales must be finite and nonnegative."
+
+            // copy between physics steps so the caller can reuse the input array
+            Array.blit scales 0 tireState.VehicleTireImpulseScales 0 scales.Length
+
+        | (false, _) -> ()
+
     static member private applyBodyLinearImpulse (applyBodyLinearImpulseMessage : ApplyBodyLinearImpulseMessage) physicsEngine =
         match JoltPhysicsEngine.tryGetBodyID applyBodyLinearImpulseMessage.BodyId physicsEngine with
         | ValueSome bodyID ->
@@ -1525,6 +1549,7 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
         | SetBodyVehicleRightInputMessage setBodyVehicleRightInputMessage -> JoltPhysicsEngine.setBodyVehicleRightInput setBodyVehicleRightInputMessage physicsEngine
         | SetBodyVehicleBrakeInputMessage setBodyVehicleBrakeInputMessage -> JoltPhysicsEngine.setBodyVehicleBrakeInput setBodyVehicleBrakeInputMessage physicsEngine
         | SetBodyVehicleHandBrakeInputMessage setBodyVehicleHandBrakeInputMessage -> JoltPhysicsEngine.setBodyVehicleHandBrakeInput setBodyVehicleHandBrakeInputMessage physicsEngine
+        | SetBodyVehicleTireImpulseScalesMessage message -> JoltPhysicsEngine.setBodyVehicleTireImpulseScales message physicsEngine
         | SetBodyJointMotorEnabledMessage setBodyJointMotorEnabledMessage -> JoltPhysicsEngine.setBodyJointMotorEnabled setBodyJointMotorEnabledMessage physicsEngine
         | SetBodyJointMotorSpeedMessage setBodyJointMotorSpeedMessage -> JoltPhysicsEngine.setBodyJointMotorSpeed setBodyJointMotorSpeedMessage physicsEngine
         | SetBodyJointSpringEnabledMessage setBodyJointSpringEnabledMessage -> JoltPhysicsEngine.setBodyJointSpringEnabled setBodyJointSpringEnabledMessage physicsEngine

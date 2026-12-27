@@ -100,6 +100,11 @@ type SetBodyVehicleHandBrakeInputMessage =
     { BodyId : BodyId
       HandBrakeInput : single }
 
+/// Set longitudinal and lateral tire impulse scales in vehicle wheel order.
+type SetBodyVehicleTireImpulseScalesMessage =
+    { BodyId : BodyId
+      TireImpulseScales : struct (single * single) array }
+
 /// A message to the physics system to set motor enabled state of a body joint.
 type SetBodyJointMotorEnabledMessage =
     { BodyJointId : BodyJointId
@@ -244,6 +249,7 @@ type PhysicsMessage =
     | SetBodyVehicleRightInputMessage of SetBodyVehicleRightInputMessage
     | SetBodyVehicleBrakeInputMessage of SetBodyVehicleBrakeInputMessage
     | SetBodyVehicleHandBrakeInputMessage of SetBodyVehicleHandBrakeInputMessage
+    | SetBodyVehicleTireImpulseScalesMessage of SetBodyVehicleTireImpulseScalesMessage
     | SetBodyJointMotorEnabledMessage of SetBodyJointMotorEnabledMessage
     | SetBodyJointMotorSpeedMessage of SetBodyJointMotorSpeedMessage
     | SetBodyJointSpringEnabledMessage of SetBodyJointSpringEnabledMessage

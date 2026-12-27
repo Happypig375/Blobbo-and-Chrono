@@ -176,3 +176,52 @@ module PhysicsEngineQueryTests =
                     joint.Length <- 0.1f // much shorter than the bodies are apart so that a breakable joint breaks
                     joint }
         jointExistsAndBreaksAsDeclared (AetherPhysicsEngine.make v3Zero) bodyJoint
+
+    let [<Test>] ``Jolt copies tire impulse scales and applies them independently per wheel and axis.`` () =
+        Nu.init ()
+        let engine : PhysicsEngine = JoltPhysicsEngine.make (v3Down * 9.81f)
+        let car = makeBodyId "Car"
+        let create id size properties =
+            let shape = BoxShape { Size = size; TransformOpt = None; PropertiesOpt = None }
+            let message = { BodyId = id; BodyProperties = { properties with BodyShape = shape } }
+            engine.HandleMessage (CreateBodyMessage message)
+        let createCar () =
+            create car (v3 2.0f 0.5f 5.0f)
+                { makeBodyProperties v3Up Vehicle false with
+                    VehicleProperties = VehiclePropertiesJolt WheeledVehicleProperties.defaultProperties
+                    Substance = Mass 1200.0f
+                    Gravity = GravityWorld
+                    LinearVelocity = v3 5.0f 0.0f -5.0f }
+        let set scales =
+            engine.HandleMessage (SetBodyVehicleTireImpulseScalesMessage { BodyId = car; TireImpulseScales = scales })
+        let identity = struct (1.0f, 1.0f)
+        try
+
+            // slide diagonally with only one wheel providing lateral grip and none providing longitudinal grip
+            create (makeBodyId "Road") (v3 100.0f 1.0f 100.0f) (makeBodyProperties (v3Down * 0.5f) Static false)
+            createCar ()
+            let scales = Array.create 4 (struct (0.0f, 0.0f))
+            scales[0] <- struct (0.0f, 1.0f)
+            set scales
+            Array.fill scales 0 4 identity
+
+            // a bad final pair must leave all four scales unchanged
+            Assert.Throws<ArgumentException> (fun () -> set [||]) |> ignore
+            for invalid in [struct (-1.0f, 1.0f); struct (1.0f, nanf); struct (infinityf, 1.0f)] do
+                scales[3] <- invalid
+                Assert.Throws<ArgumentException> (fun () -> set scales) |> ignore
+            step engine
+            let slide = engine.GetBodyLinearVelocity car
+            Assert.Less (slide.X, 5.0f)
+            Assert.AreEqual (-5.0, double slide.Z, 0.0001)
+            Assert.Greater ((engine.GetBodyWheelStateOpt (0, car)).Value.WheelLateralSlip, 0.0f)
+
+            // recreating the car restores full grip on both axes
+            engine.HandleMessage (DestroyBodyMessage { BodyId = car })
+            createCar ()
+            step engine
+            let stock = engine.GetBodyLinearVelocity car
+            Assert.Less (stock.X, slide.X)
+            Assert.Greater (stock.Z, slide.Z)
+
+        finally engine.CleanUp ()

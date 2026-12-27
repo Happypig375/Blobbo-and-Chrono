@@ -421,6 +421,13 @@ module WorldPhysics =
             World.handlePhysicsMessage3d setBodyVehicleHandBrakeInputMessage world
             World.handlePhysicsMessage2d setBodyVehicleHandBrakeInputMessage world
 
+        /// Set one finite, nonnegative struct (longitudinal, lateral) impulse scale pair per Jolt wheel in vehicle order.
+        /// The scales are copied and persist until changed or the vehicle is recreated. Both default to 1.
+        static member setBodyVehicleTireImpulseScales scales bodyId world =
+            let message = SetBodyVehicleTireImpulseScalesMessage { BodyId = bodyId; TireImpulseScales = scales }
+            World.handlePhysicsMessage3d message world
+            World.handlePhysicsMessage2d message world
+
         /// Send a physics message to set the motor enabled state of a body joint with the given body joint id.
         static member setBodyJointMotorEnabled enabled bodyJointId world =
             let setBodyJointMotorEnabled = SetBodyJointMotorEnabledMessage { BodyJointId = bodyJointId; MotorEnabled = enabled }
