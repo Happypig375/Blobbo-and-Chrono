@@ -7529,6 +7529,9 @@ module PhysicallyBased =
                 Pipeline.writeDescriptorSampledTexture 12 0 environmentFilterTexture vkSet
                 Pipeline.writeDescriptorSampledTexture 13 0 ssaoTexture vkSet
                 Pipeline.writeDescriptorSampledTexture 14 0 ssgiTexture vkSet
+
+                // supply current or temporally resolved reflections with premultiplied rgb and weight in alpha
+                // when ssrlEnabled is zero, coloring must ignore the placeholder and use the full specular environment
                 Pipeline.writeDescriptorSampledTexture 15 0 ssrlTexture vkSet
 
             // specify samplers

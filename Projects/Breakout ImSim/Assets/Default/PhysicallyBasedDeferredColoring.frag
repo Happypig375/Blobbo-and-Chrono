@@ -259,7 +259,8 @@ void main()
     vec3 specularEnvironmentSubterm = f * environmentBrdf.x + environmentBrdf.y;
     vec3 specularEnvironment = environmentFilter * specularEnvironmentSubterm * ambientLight;
 
-    // mix in screen-space reflection, its color already premultiplied by its weight
+    // reuse the reflection traced for the geometry buffer normal, resolved over time when available
+    // rgb already includes the weight in alpha. when disabled, use the full environment regardless of texture data.
     vec4 ssrl = lighting.ssrlEnabled == 1 ? texture(sampler2D(ssrlTexture, unfilteredSampler), texCoords) : vec4(0.0);
     vec3 specular = (1.0 - ssrl.a) * specularEnvironment + ssrl.rgb;
 
