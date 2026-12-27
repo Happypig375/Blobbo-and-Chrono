@@ -63,68 +63,61 @@ module CubeMap =
     /// files can't be located.
     let tryCreateCubeMap faceRightFilePath faceLeftFilePath faceTopFilePath faceBottomFilePath faceBackFilePath faceFrontFilePath thread context =
 
-        // load faces into cube map
-        let mutable textureInternalOpt = None
-        let mutable errorOpt = None
-        let faceFilePaths = [|faceRightFilePath; faceLeftFilePath; faceTopFilePath; faceBottomFilePath; faceBackFilePath; faceFrontFilePath|]
-        for i in 0 .. dec faceFilePaths.Length do
-            if Option.isNone errorOpt then
-                let faceFilePath = faceFilePaths[i]
-                let faceFilePath = if not (File.Exists faceFilePath) then PathF.ChangeExtension (faceFilePath, ".png") else faceFilePath // in case of PsdToPng
-                let faceFilePath =
-                    if not (File.Exists faceFilePath) then // in case of BlockCompress
-                        match Constants.Render.TextureBlockCompression with
-                        | BcCompression -> PathF.ChangeExtension (faceFilePath, ".dds")
-                        | AstcCompression -> PathF.ChangeExtension (faceFilePath, ".ktx")
-                    else faceFilePath
-                match TextureData.tryCreate false faceFilePath with
-                | Some textureData ->
-                    match textureData with
-                    | TextureDataDotNet (metadata, bytes) ->
-                        let textureInternal =
-                            match textureInternalOpt with
-                            | Some textureInternal -> textureInternal
-                            | None ->
-                                TextureInternal.create
-                                    faceFilePath MipmapNone AttachmentNone TextureCubeMap VkImageUsageFlags.None
-                                    Uncompressed.ImageFormat Uncompressed.PixelFormat metadata context
-                        textureInternalOpt <- Some textureInternal
-                        TextureInternal.uploadArray metadata 0 i bytes thread textureInternal context
-                    | TextureDataMipmap (metadata, _, _, _) when metadata.TextureDepth > 1 ->
-                        errorOpt <- Some ("Could not use 3d texture '" + faceFilePath + "' as a cube map face.")
-                    | TextureDataMipmap (metadata, encoding, bytes, _) ->
-                        let textureInternal =
-                            match textureInternalOpt with
-                            | Some textureInternal -> textureInternal
-                            | None ->
-                                TextureInternal.create
-                                    faceFilePath MipmapNone AttachmentNone TextureCubeMap VkImageUsageFlags.None
-                                    encoding.ImageFormat encoding.PixelFormat metadata context
-                        textureInternalOpt <- Some textureInternal
-                        TextureInternal.uploadArray metadata 0 i bytes thread textureInternal context
-                    | TextureDataNative (metadata, bytesPtr, disposer) ->
-                        use _ = disposer
-                        let textureInternal =
-                            match textureInternalOpt with
-                            | Some textureInternal -> textureInternal
-                            | None ->
-                                TextureInternal.create
-                                    faceFilePath MipmapNone AttachmentNone TextureCubeMap VkImageUsageFlags.None
-                                    Uncompressed.ImageFormat Uncompressed.PixelFormat metadata context
-                        textureInternalOpt <- Some textureInternal
-                        TextureInternal.upload metadata 0 i bytesPtr thread textureInternal context
-                | None -> errorOpt <- Some ("Could not create surface for image from '" + faceFilePath + "'")
+        // resolve cube map face paths
+        let resolveFacePath faceFilePath =
+            let faceFilePath = if File.Exists faceFilePath then faceFilePath else PathF.ChangeExtension (faceFilePath, ".png")
+            if File.Exists faceFilePath then faceFilePath
+            else
+                match Constants.Render.TextureBlockCompression with
+                | BcCompression -> PathF.ChangeExtension (faceFilePath, ".dds")
+                | AstcCompression -> PathF.ChangeExtension (faceFilePath, ".ktx")
+        let faceFilePaths =
+            [|faceRightFilePath; faceLeftFilePath; faceTopFilePath; faceBottomFilePath; faceBackFilePath; faceFrontFilePath|]
+            |> Array.map resolveFacePath
 
-        // attempt to finalize cube map
-        match errorOpt with
-        | None ->
-            let cubeMap = EagerTexture textureInternalOpt.Value
-            Right cubeMap
-        | Some error ->
-            match textureInternalOpt with
-            | Some textureInternal -> TextureInternal.destroy textureInternal context
-            | None -> ()
-            Left error
+        // check that all six faces can share one image before allocating it
+        let faces = List<TextureData> ()
+        try let mutable errorOpt = None
+            let mutable encoding = TextureEncoding.Bgra8
+            for faceFilePath in faceFilePaths do
+                if Option.isNone errorOpt then
+                    match TextureData.tryCreate false faceFilePath with
+                    | Some face ->
+                        faces.Add face
+                        let metadata = face.Metadata
+                        let faceEncoding =
+                            match face with
+                            | TextureDataMipmap (_, encoding, _, _) -> encoding
+                            | TextureDataDotNet _ | TextureDataNative _ -> TextureEncoding.Bgra8
+                        if metadata.TextureDepth <> 1 || metadata.TextureWidth <> metadata.TextureHeight then
+                            errorOpt <- Some ("Expected a square 2d cube map face at '" + faceFilePath + "'.")
+                        elif faces.Count = 1 then encoding <- faceEncoding
+                        elif metadata.TextureWidth <> faces[0].Metadata.TextureWidth || faceEncoding <> encoding then
+                            errorOpt <- Some ("Cube map face '" + faceFilePath + "' does not match the size or encoding of '" + faceFilePaths[0] + "'.")
+                    | None -> errorOpt <- Some ("Could not create surface for image from '" + faceFilePath + "'.")
+
+            // upload the validated faces in cube layer order
+            match errorOpt with
+            | Some error -> Left error
+            | None ->
+                let metadata = faces[0].Metadata
+                let textureInternal =
+                    TextureInternal.create
+                        faceFilePaths[0] MipmapNone AttachmentNone TextureCubeMap VkImageUsageFlags.None
+                        encoding.ImageFormat encoding.PixelFormat metadata context
+                try for i in 0 .. dec faces.Count do
+                        match faces[i] with
+                        | TextureDataDotNet (_, bytes)
+                        | TextureDataMipmap (_, _, bytes, _) ->
+                            TextureInternal.uploadArray metadata 0 i bytes thread textureInternal context
+                        | TextureDataNative (_, bytesPtr, _) ->
+                            TextureInternal.upload metadata 0 i bytesPtr thread textureInternal context
+                    Right (EagerTexture textureInternal)
+                with _ ->
+                    TextureInternal.destroy textureInternal context
+                    reraise ()
+        finally
+            for face in faces do TextureData.destroy face
 
     /// Create a mesh for a cube map.
     let createCubeMapMesh () =
