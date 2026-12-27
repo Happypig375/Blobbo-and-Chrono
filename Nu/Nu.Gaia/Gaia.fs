@@ -7160,10 +7160,13 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
             let projectsDir = PathF.GetFullPath (programDir + "/../../../../../Projects")
             let newProjectDir = PathF.GetFullPath (projectsDir + "/" + NewProjectName)
             let newProjectDllPath = newProjectDir + "/bin/" + Constants.Gaia.BuildName + "/" + Constants.Engine.TargetFramework + "/" + NewProjectName + ".dll"
-            let validName = not (String.IsNullOrWhiteSpace NewProjectName) && (PathF.GetInvalidFileNameChars () |> Array.notExists NewProjectName.Contains)
+            let validName =
+                not (String.IsNullOrWhiteSpace NewProjectName) &&
+                not (NewProjectName.Contains '"') &&
+                (PathF.GetInvalidFileNameChars () |> Array.notExists NewProjectName.Contains)
             let validDirectory = not (Directory.Exists newProjectDir)
             if not validName then
-                ImGui.Text "Invalid project name! It must not be empty or contain characters unusable as file names."
+                ImGui.Text "Invalid project name! Enter a non-empty file name without double quotes."
             elif not validDirectory then
                 ImGui.Text "Project already exists!"
             elif ImGui.Button "Create" || ImGui.IsKeyReleased ImGuiKey.Enter then
