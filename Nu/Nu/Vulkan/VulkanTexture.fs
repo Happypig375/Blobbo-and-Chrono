@@ -643,9 +643,9 @@ type TextureWrapper =
         // create image view
         let imageView = Hl.createImageView (name + " View") pixelFormat internalFormat.VkFormat 0 mipLevels 0 textureType.Layers textureType.VkImageViewType attachmentMode.VkImageAspectFlags image
 
-        // create layer views
+        // give even a single-layer array a 2d view for drawing and filtering
         let layerViews =
-            if attachmentMode.IsAttachmentColor && textureType.Layers > 1 then
+            if attachmentMode.IsAttachmentColor && (textureType.IsTexture2dArray || textureType.Layers > 1) then
                 let layerViews = Array.zeroCreate<VkImageView> textureType.Layers
                 for i in 0 .. dec textureType.Layers do
                     layerViews[i] <- Hl.createImageView (name + " Layer " + string i) pixelFormat internalFormat.VkFormat 0 mipLevels i 1 VkImageViewType.Image2D attachmentMode.VkImageAspectFlags image

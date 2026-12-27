@@ -1816,7 +1816,7 @@ module WorldModule2 =
                 let shadowingType = light.GetShadowingType world
                 match lightType with
                 | PointLight _ ->
-                    if shadowMapsCount < Constants.Render.ShadowMapsMax then
+                    if shadowMapsCount < Constants.Render.ShadowMapBudget then
 
                         // grab light info
                         let lightId = light.GetId world
@@ -1907,7 +1907,7 @@ module WorldModule2 =
                         shadowMapsCount <- inc shadowMapsCount
 
                 | SpotLight (_, _, _) ->
-                    if shadowTexturesCount < Constants.Render.ShadowTexturesMax then
+                    if shadowTexturesCount < Constants.Render.ShadowTextureBudget then
 
                         // send just the pass of a static shadow whose casters the renderer keeps, otherwise
                         // the pass with its casters
@@ -1918,7 +1918,7 @@ module WorldModule2 =
                         shadowTexturesCount <- inc shadowTexturesCount
 
                 | DirectionalLight _ ->
-                    if shadowTexturesCount < Constants.Render.ShadowTexturesMax then
+                    if shadowTexturesCount < Constants.Render.ShadowTextureBudget then
                         World.renderSimulantsInternal false (ShadowPass (light.GetId world, None, lightType, shadowingType.IsDynamicShadowing, light.GetRotation world, shadowFrustum)) world
                         shadowTexturesCount <- inc shadowTexturesCount
 

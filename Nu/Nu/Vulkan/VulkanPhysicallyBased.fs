@@ -1326,12 +1326,12 @@ module PhysicallyBased =
         // create shadow texture array attachments
         let shadowTextureArrayAttachments =
             let shadowResolution = geometryViewport.ShadowTextureResolution
-            Attachment.createShadowTextureArrayAttachments shadowResolution.X shadowResolution.Y Constants.Render.ShadowTexturesMax context
+            Attachment.createShadowTextureArrayAttachments shadowResolution.X shadowResolution.Y Constants.Render.ShadowTextureBudget context
 
         // create shadow map array attachments
         let shadowMapArrayAttachments =
             let shadowResolution = geometryViewport.ShadowMapResolution
-            Attachment.createShadowMapArrayAttachments shadowResolution.X shadowResolution.Y Constants.Render.ShadowMapsMax context
+            Attachment.createShadowMapArrayAttachments shadowResolution.X shadowResolution.Y Constants.Render.ShadowMapBudget context
 
         // create shadow cascade array attachments array
         let shadowCascadeArrayAttachmentsArray =
