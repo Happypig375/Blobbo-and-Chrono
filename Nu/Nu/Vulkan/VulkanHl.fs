@@ -286,6 +286,13 @@ type TextureEncoding =
     | Bc5
     | Astc
 
+    /// Whether device selection requires support for this encoding on the current platform.
+    member this.Supported =
+        match this with
+        | TextureEncoding.Bgra8 | TextureEncoding.Rgba8 -> true
+        | TextureEncoding.Bc3 | TextureEncoding.Bc5 -> Constants.Render.TextureBlockCompression = BcCompression
+        | TextureEncoding.Astc -> Constants.Render.TextureBlockCompression = AstcCompression
+
     member this.BlockCompressed =
         match this with
         | TextureEncoding.Bgra8 | TextureEncoding.Rgba8 -> false

@@ -493,13 +493,13 @@ type TextureData =
                     use dds = Dds.Create (fileStream, config)
                     if dds.Compressed then
                         match Hl.tryGetCompressedDdsEncoding dds with
-                        | Some encoding ->
+                        | Some encoding when encoding.Supported ->
                             if int dds.Header.MipMapCount <= 1 && (dds.Width > 4 || dds.Height > 4) then
                                 Log.info ("Block-compressed texture '" + filePath + "' has no mipmaps and will be rendered without mip filtering; consider exporting it with mipmaps.")
                             let (resolution, bytes, mipmapBytesArray) = Hl.formatCompressedPfdds minimal dds
                             let metadata = TextureMetadata.make resolution.X resolution.Y
                             Some (TextureDataMipmap (metadata, encoding, bytes, mipmapBytesArray))
-                        | None -> Log.info ("Unsupported dds block encoding in '" + filePath + "'."); None
+                        | Some _ | None -> Log.info ("Unsupported dds block encoding in '" + filePath + "'."); None
                     else
                         match Hl.tryFormatUncompressedPfimage minimal dds with
                         | Some (resolution, bytes, mipmapBytesArray) ->
@@ -513,7 +513,7 @@ type TextureData =
                 try use fileStream = File.OpenRead filePath
                     let ktx = KtxFile.Load fileStream
                     match Hl.tryGetKtxEncoding ktx with
-                    | Some encoding ->
+                    | Some encoding when encoding.Supported ->
 
                         // validate the mip levels before selecting the ones to upload
                         let levels =
@@ -539,7 +539,7 @@ type TextureData =
                             Log.info ("Block-compressed texture '" + filePath + "' has no mipmaps and will be rendered without mip filtering; consider exporting it with mipmaps.")
                         let metadata = TextureMetadata.make resolution.X resolution.Y
                         Some (TextureDataMipmap (metadata, encoding, bytes, Array.tail levels))
-                    | None -> Log.info ("Unsupported ktx encoding in '" + filePath + "'."); None
+                    | Some _ | None -> Log.info ("Unsupported ktx encoding in '" + filePath + "'."); None
                 with _ -> None
         
             // attempt to load data as tga
