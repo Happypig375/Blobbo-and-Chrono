@@ -77,7 +77,9 @@ type [<Struct>] private BodyUserData =
 
 type private VehicleTireState =
     { VehicleController : WheeledVehicleController // NOTE: held so its tire callback stays registered.
-      VehicleWheelSlips : Vector2 array } // the greatest longitudinal and lateral slip of each wheel during a step
+      VehicleWheelSlips : Vector2 array // the greatest longitudinal and lateral slip of each wheel during a step
+      SteerableWheels : struct (int * WheelSettingsWV * single) array
+      mutable SteerAnglesOverridden : bool }
 
 type [<Struct>] private BodyConstraintEvent =
     | BodyConstraintBreak of BodyJointId : BodyJointId * BreakingPoint : single * BreakingOverflow : single
@@ -993,7 +995,19 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
                     let wheelSlip = wheelSlips[int wheelIndex]
                     wheelSlips[int wheelIndex] <- v2 (max wheelSlip.X (abs longitudinalSlip)) (max wheelSlip.Y (abs lateralSlip)))
             vehicleController.SetTireMaxImpulseCallback tireMaxImpulseCallback
-            physicsEngine.VehicleTireStates.Add (bodyId, { VehicleController = vehicleController; VehicleWheelSlips = wheelSlips })
+
+            // retain the original steering limits for validation and for returning to scalar input
+            let steerableWheels =
+                [|for i in 0 .. dec vehicleConstraint.WheelsCount do
+                    let settings = (vehicleConstraint.GetWheel<WheelWV> i).Settings
+                    if settings.MaxSteerAngle <> 0.0f then
+                        yield struct (i, settings, settings.MaxSteerAngle)|]
+            let tireState =
+                { VehicleController = vehicleController
+                  VehicleWheelSlips = wheelSlips
+                  SteerableWheels = steerableWheels
+                  SteerAnglesOverridden = false }
+            physicsEngine.VehicleTireStates.Add (bodyId, tireState)
 
             // register step listener
             physicsEngine.PhysicsContext.AddStepListener vehicleConstraint
@@ -1434,11 +1448,36 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
         | (false, _) -> ()
 
     static member private setBodyVehicleRightInput (setBodyVehicleRightInputMessage : SetBodyVehicleRightInputMessage) physicsEngine =
-        match physicsEngine.VehicleConstraints.TryGetValue setBodyVehicleRightInputMessage.BodyId with
-        | (true, vehicleConstraint) ->
-            let wheeledVehicleController = vehicleConstraint.GetController<WheeledVehicleController> ()
-            wheeledVehicleController.RightInput <- setBodyVehicleRightInputMessage.RightInput
+        match physicsEngine.VehicleTireStates.TryGetValue setBodyVehicleRightInputMessage.BodyId with
+        | (true, state) ->
+
+            // restore both steering limits before scaling them by the shared input
+            if state.SteerAnglesOverridden then
+                for struct (_, settings, limit) in state.SteerableWheels do settings.MaxSteerAngle <- limit
+                state.SteerAnglesOverridden <- false
+            state.VehicleController.RightInput <- setBodyVehicleRightInputMessage.RightInput
         | (false, _) -> ()
+
+    static member private setBodyVehicleSteerAngles (message : SetBodyVehicleSteerAnglesMessage) physicsEngine =
+        match physicsEngine.VehicleTireStates.TryGetValue message.BodyId with
+        | (true, state) when state.SteerableWheels.Length = 2 ->
+
+            // match both indices in either order before changing either wheel
+            let struct (i, wheel1, limit1) = state.SteerableWheels[0]
+            let struct (j, wheel2, limit2) = state.SteerableWheels[1]
+            let direct = message.WheelIndex1 = i && message.WheelIndex2 = j
+            let reversed = message.WheelIndex1 = j && message.WheelIndex2 = i
+            let a = if direct then message.SteerAngle1 else message.SteerAngle2
+            let b = if direct then message.SteerAngle2 else message.SteerAngle1
+
+            // Jolt scales every wheel by the same right input, so both angles must share a direction
+            if (direct || reversed) && Single.IsFinite a && Single.IsFinite b &&
+               abs a <= limit1 && abs b <= limit2 && (a = 0.0f || b = 0.0f || sign a = sign b) then
+                wheel1.MaxSteerAngle <- abs a
+                wheel2.MaxSteerAngle <- abs b
+                state.VehicleController.RightInput <- single (sign (if a <> 0.0f then a else b))
+                state.SteerAnglesOverridden <- true
+        | (_, _) -> ()
 
     static member private setBodyVehicleBrakeInput (setBodyVehicleBrakeInputMessage : SetBodyVehicleBrakeInputMessage) physicsEngine =
         match physicsEngine.VehicleConstraints.TryGetValue setBodyVehicleBrakeInputMessage.BodyId with
@@ -1523,6 +1562,7 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
         | MoveBodyMessage moveBodyMessage -> JoltPhysicsEngine.moveBody moveBodyMessage physicsEngine
         | SetBodyVehicleForwardInputMessage setBodyVehicleForwardInputMessage -> JoltPhysicsEngine.setBodyVehicleForwardInput setBodyVehicleForwardInputMessage physicsEngine
         | SetBodyVehicleRightInputMessage setBodyVehicleRightInputMessage -> JoltPhysicsEngine.setBodyVehicleRightInput setBodyVehicleRightInputMessage physicsEngine
+        | SetBodyVehicleSteerAnglesMessage message -> JoltPhysicsEngine.setBodyVehicleSteerAngles message physicsEngine
         | SetBodyVehicleBrakeInputMessage setBodyVehicleBrakeInputMessage -> JoltPhysicsEngine.setBodyVehicleBrakeInput setBodyVehicleBrakeInputMessage physicsEngine
         | SetBodyVehicleHandBrakeInputMessage setBodyVehicleHandBrakeInputMessage -> JoltPhysicsEngine.setBodyVehicleHandBrakeInput setBodyVehicleHandBrakeInputMessage physicsEngine
         | SetBodyJointMotorEnabledMessage setBodyJointMotorEnabledMessage -> JoltPhysicsEngine.setBodyJointMotorEnabled setBodyJointMotorEnabledMessage physicsEngine

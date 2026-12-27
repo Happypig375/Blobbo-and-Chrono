@@ -1715,6 +1715,7 @@ type [<ReferenceEquality>] Box2dNetPhysicsEngine =
         | MoveBodyMessage moveBodyMessage -> Box2dNetPhysicsEngine.moveBody moveBodyMessage physicsEngine
         | SetBodyVehicleForwardInputMessage _ -> () // no vehicle controller support
         | SetBodyVehicleRightInputMessage _ -> () // no vehicle controller support
+        | SetBodyVehicleSteerAnglesMessage _ -> () // no vehicle controller support
         | SetBodyVehicleBrakeInputMessage _ -> () // no vehicle controller support
         | SetBodyVehicleHandBrakeInputMessage _ -> () // no vehicle controller support
         | SetBodyJointMotorEnabledMessage setBodyJointMotorEnabledMessage -> Box2dNetPhysicsEngine.setBodyJointMotorEnabled setBodyJointMotorEnabledMessage physicsEngine

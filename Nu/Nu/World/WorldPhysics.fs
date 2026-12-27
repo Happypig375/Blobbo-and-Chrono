@@ -409,6 +409,18 @@ module WorldPhysics =
             World.handlePhysicsMessage3d setBodyVehicleRightInputMessage world
             World.handlePhysicsMessage2d setBodyVehicleRightInputMessage world
 
+        /// Steer a Jolt vehicle's two steerable wheels together in radians. Positive turns right (negative
+        /// WheelSteerAngle readback). Both angles must be finite, within their wheel limits and turn the same
+        /// way or be zero. Invalid pairs are ignored. Calling setBodyVehicleRightInput restores both limits.
+        static member setBodyVehicleSteerAngles wheelIndex1 steerAngle1 wheelIndex2 steerAngle2 bodyId world =
+            let message =
+                SetBodyVehicleSteerAnglesMessage
+                    { BodyId = bodyId
+                      WheelIndex1 = wheelIndex1; SteerAngle1 = steerAngle1
+                      WheelIndex2 = wheelIndex2; SteerAngle2 = steerAngle2 }
+            World.handlePhysicsMessage3d message world
+            World.handlePhysicsMessage2d message world
+
         /// Send a physics message to set the brake input of a vehicle body with the given body id.
         static member setBodyVehicleBrakeInput brakeInput bodyId world =
             let setBodyVehicleBrakeInputMessage = SetBodyVehicleBrakeInputMessage { BodyId = bodyId; BrakeInput = brakeInput }

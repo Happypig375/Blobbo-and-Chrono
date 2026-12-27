@@ -176,3 +176,58 @@ module PhysicsEngineQueryTests =
                     joint.Length <- 0.1f // much shorter than the bodies are apart so that a breakable joint breaks
                     joint }
         jointExistsAndBreaksAsDeclared (AetherPhysicsEngine.make v3Zero) bodyJoint
+
+    let [<Test>] ``Jolt steers a wheel pair together and restores scalar steering.`` () =
+        Nu.init ()
+        let engine = JoltPhysicsEngine.make v3Zero :> PhysicsEngine
+        let bodyId = makeBodyId "Car"
+
+        // use distinct steering limits to check that scalar input restores each wheel's own limit
+        let createCar rearLimit =
+            let car = WheeledVehicleProperties.defaultProperties
+            let wheels = Array.copy car.VehicleWheels
+            wheels[0] <- { wheels[0] with WheelMaxSteerAngle = 0.9f }
+            wheels[1] <- { wheels[1] with WheelMaxSteerAngle = 0.8f }
+            wheels[2] <- { wheels[2] with WheelMaxSteerAngle = rearLimit }
+            let properties =
+                { makeBodyProperties v3Zero Vehicle false with
+                    BodyShape = BoxShape { Size = v3 2.0f 1.0f 4.0f; TransformOpt = None; PropertiesOpt = None }
+                    SleepingAllowed = false
+                    VehicleProperties = VehiclePropertiesJolt { car with VehicleWheels = wheels } }
+            engine.HandleMessage (CreateBodyMessage { BodyId = bodyId; BodyProperties = properties })
+
+        // read the native angles after a single step
+        let steer i a j b =
+            engine.HandleMessage (SetBodyVehicleSteerAnglesMessage
+                { BodyId = bodyId; WheelIndex1 = i; SteerAngle1 = a; WheelIndex2 = j; SteerAngle2 = b })
+        let check left right =
+            engine.TryIntegrate (GameTime.ofUpdates 1L) |> ignore
+            Assert.AreEqual (left, (engine.GetBodyWheelStateOpt (0, bodyId)).Value.WheelSteerAngle)
+            Assert.AreEqual (right, (engine.GetBodyWheelStateOpt (1, bodyId)).Value.WheelSteerAngle)
+
+        try // swap the inside wheel and reverse the order of the indices
+            createCar 0.0f
+            steer 0 0.5f 1 0.7f
+            check -0.5f -0.7f
+            steer 1 -0.5f 0 -0.7f
+            check 0.7f 0.5f
+
+            // reject each invalid pair without changing the previous input
+            for (i, b) in [0, 0.3f; -1, 0.3f; 2, 0.3f; 4, 0.3f; 1, 0.81f; 1, -0.3f; 1, Single.NaN; 1, infinityf] do
+                steer 0 0.2f i b
+                check 0.7f 0.5f
+
+            // straighten and return to scalar steering
+            steer 0 0.0f 1 0.0f
+            check 0.0f 0.0f
+            engine.HandleMessage (SetBodyVehicleRightInputMessage { BodyId = bodyId; RightInput = 0.5f })
+            check -0.45f -0.4f
+
+            // recreating the car with a third steerable wheel makes pair input inapplicable
+            steer 0 0.0f 1 -0.2f
+            check 0.0f 0.2f
+            engine.HandleMessage (DestroyBodyMessage { BodyId = bodyId })
+            createCar 0.4f
+            steer 0 0.2f 1 0.3f
+            check 0.0f 0.0f
+        finally engine.CleanUp ()

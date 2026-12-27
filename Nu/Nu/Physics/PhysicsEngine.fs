@@ -90,6 +90,14 @@ type SetBodyVehicleRightInputMessage =
     { BodyId : BodyId
       RightInput : single }
 
+/// Set the steering angles of a vehicle's two steerable wheels together.
+type [<Struct>] SetBodyVehicleSteerAnglesMessage =
+    { BodyId : BodyId
+      WheelIndex1 : int
+      SteerAngle1 : single
+      WheelIndex2 : int
+      SteerAngle2 : single }
+
 /// A message to the physics system to set the brake input of a vehicle body.
 type SetBodyVehicleBrakeInputMessage =
     { BodyId : BodyId
@@ -242,6 +250,7 @@ type PhysicsMessage =
     | MoveBodyMessage of MoveBodyMessage
     | SetBodyVehicleForwardInputMessage of SetBodyVehicleForwardInputMessage
     | SetBodyVehicleRightInputMessage of SetBodyVehicleRightInputMessage
+    | SetBodyVehicleSteerAnglesMessage of SetBodyVehicleSteerAnglesMessage
     | SetBodyVehicleBrakeInputMessage of SetBodyVehicleBrakeInputMessage
     | SetBodyVehicleHandBrakeInputMessage of SetBodyVehicleHandBrakeInputMessage
     | SetBodyJointMotorEnabledMessage of SetBodyJointMotorEnabledMessage
