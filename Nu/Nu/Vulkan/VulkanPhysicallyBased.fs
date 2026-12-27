@@ -5006,6 +5006,7 @@ module PhysicallyBased =
         (cubeMapFace : bool)
         (surfacesCount : int)
         (instanceFields : single array)
+        (mirrored : bool)
         (material : PhysicallyBasedMaterial)
         (materialRepeatSampler : Sampler)
         (geometry : PhysicallyBasedGeometry)
@@ -5038,7 +5039,7 @@ module PhysicallyBased =
 
                 // set up pipeline
                 DeviceApi.vkCmdBindPipeline (context.RenderCommandBuffer, VkPipelineBindPoint.Graphics, vkPipeline)
-                DeviceApi.vkCmdSetFrontFace (context.RenderCommandBuffer, VkFrontFace.CounterClockwise)
+                DeviceApi.vkCmdSetFrontFace (context.RenderCommandBuffer, if mirrored then VkFrontFace.Clockwise else VkFrontFace.CounterClockwise)
                 DeviceApi.vkCmdSetDepthTestEnable (context.RenderCommandBuffer, true)
                 DeviceApi.vkCmdSetDepthWriteEnable (context.RenderCommandBuffer, true)
                 DeviceApi.vkCmdSetDepthCompareOp (context.RenderCommandBuffer, VkCompareOp.Less)

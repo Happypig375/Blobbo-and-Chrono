@@ -19,6 +19,7 @@ layout(set = 0, binding = 0) uniform ShadowVertUniform { ShadowVertStruct shadow
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 texCoords;
 layout(location = 7) in mat4 model;
+layout(location = 11) in vec4 texCoordsOffset;
 layout(location = 16) in vec4 sharedSettings[2];
 
 layout(location = 0) flat out vec2 fadesOut;
@@ -26,6 +27,18 @@ layout(location = 1) out vec2 texCoordsOut;
 
 void main()
 {
+	// cast clipped static surfaces with the same inset as PhysicallyBasedDeferredStaticClipped.vert
+	if (sharedSettings[1].w > 0.0)
+	{
+		const vec2 corners[6] = vec2[6](vec2(0,0), vec2(1,0), vec2(1,1), vec2(0,0), vec2(1,1), vec2(0,1));
+		texCoordsOut = texCoords + mix(texCoordsOffset.xy, texCoordsOffset.zw, corners[gl_VertexIndex % 6]);
+		fadesOut = vec2(1.0);
+		vec4 positionOut = model * vec4(position, 1.0);
+		gl_Position = shadowVert.viewProjection * positionOut;
+		gl_Position.z = max(gl_Position.z, 0.0);
+		return;
+	}
+
 	// compute how far the instance has faded in and how far it has yet to fade out by its distance from the eye
 	vec4 root = model * vec4(0.0, 0.0, 0.0, 1.0);
 	float rootDistanceLog = log2(max(distance(root.xyz, shadowVert.eye3dCenter), 0.0001));
