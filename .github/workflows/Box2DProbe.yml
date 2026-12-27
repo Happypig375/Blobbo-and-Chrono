@@ -1,0 +1,49 @@
+name: Box2D desktop comparison
+on:
+  push:
+    branches: [experiment/box2d-runtime]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm, windows-latest, windows-11-arm, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: Tools/Box2DProbe
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.x'
+      - name: Run all packaged solvers
+        working-directory: Tools/Box2DProbe
+        shell: bash
+        run: bash compare.sh
+      - name: Check source-built 3.2 on the older Linux runtime
+        if: always() && startsWith(matrix.os, 'ubuntu-24')
+        uses: actions/checkout@v7
+        with:
+          repository: erincatto/box2d
+          ref: 178495ba35695aefe9c321e569d2277f06db3b90
+          path: upstream
+          persist-credentials: false
+      - name: Run HughPH against the matching source build
+        if: always() && startsWith(matrix.os, 'ubuntu-24')
+        shell: bash
+        run: |
+          cmake -S upstream -B native -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBOX2D_DOUBLE_PRECISION=OFF -DBOX2D_SAMPLES=OFF -DBOX2D_UNIT_TESTS=OFF
+          cmake --build native --target box2d --parallel 3
+          cp -a Tools/Box2DProbe/Hugh/bin/Release/net11.0 rebuilt
+          rid=linux-x64
+          if [[ "$(uname -m)" == aarch64 ]]; then rid=linux-arm64; fi
+          cp -L native/src/libbox2d.so "rebuilt/runtimes/$rid/native/libbox2d.so"
+          echo '### HughPH, local Box2D 3.2.0 rebuild' >> "$GITHUB_STEP_SUMMARY"
+          DOTNET_TieredCompilation=0 DOTNET_ReadyToRun=0 dotnet rebuilt/Hugh.dll | tee results.txt
+          sed 's/^/    /' results.txt >> "$GITHUB_STEP_SUMMARY"

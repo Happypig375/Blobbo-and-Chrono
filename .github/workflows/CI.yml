@@ -1,5 +1,9 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches-ignore: [experiment/box2d-runtime]
+    tags: ['**']
+  pull_request:
 jobs:
   build:
     strategy:
