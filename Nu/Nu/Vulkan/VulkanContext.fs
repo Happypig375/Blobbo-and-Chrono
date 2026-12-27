@@ -26,7 +26,8 @@ type PhysicalDevice =
       SurfaceFormats : VkSurfaceFormatKHR array
       GraphicsQueueFamily : uint
       PresentQueueFamily : uint
-      GraphicsQueueCount : uint }
+      GraphicsQueueCount : uint
+      TimestampValidBits : int }
 
     /// Supports anisotropy.
     member this.SupportsAnisotropy =
@@ -107,7 +108,7 @@ type PhysicalDevice =
             | None ->
                 let props = queueFamilyProps[i]
                 if props.queueFlags &&& VkQueueFlags.Graphics <> VkQueueFlags.None then
-                    graphicsQueueFamilyOpt <- Some (uint i, props.queueCount)
+                    graphicsQueueFamilyOpt <- Some (uint i, props.queueCount, int props.timestampValidBits)
             | Some _ -> ()
 
             // try get present queue family
@@ -135,7 +136,7 @@ type PhysicalDevice =
             match PhysicalDevice.tryGetSurfaceCapabilities vkPhysicalDevice with
             | Some surfaceCapabilities ->
                 match PhysicalDevice.tryGetQueueFamilies vkPhysicalDevice with
-                | (Some (graphicsQueueFamily, graphicsQueueCount), Some presentQueueFamily) ->
+                | (Some (graphicsQueueFamily, graphicsQueueCount, timestampValidBits), Some presentQueueFamily) ->
                     let physicalDevice =
                         { VkPhysicalDevice = vkPhysicalDevice
                           Properties = properties
@@ -145,7 +146,8 @@ type PhysicalDevice =
                           SurfaceFormats = surfaceFormats
                           GraphicsQueueFamily = graphicsQueueFamily
                           PresentQueueFamily = presentQueueFamily
-                          GraphicsQueueCount = graphicsQueueCount }
+                          GraphicsQueueCount = graphicsQueueCount
+                          TimestampValidBits = timestampValidBits }
                     Some physicalDevice
                 | (_, _) -> None
             | None -> None
@@ -313,6 +315,9 @@ type [<ReferenceEquality>] VulkanContext =
           TextureFence_ : VkFence
           RenderTimestampPools_ : VkQueryPool array // per frame in flight, empty when render timing is unavailable
           RenderTimestampPeriod_ : single // nanoseconds per timestamp tick
+          RenderTimingFrames_ : int64 array // submitted frame numbers, zero for unused or abandoned slots
+          RenderTimingStarts_ : int64 array // host clock before recording each frame
+          RenderTimingExhausted_ : bool array
           RenderTimestampCounts_ : int array // timestamps written per frame in flight
           RenderTimings_ : struct (string * int * int * int) List array // name, depth and timestamps of render timings
           RenderTimingsOpen_ : struct (string * int) Stack // name and start timestamp of each timing begun but not ended
@@ -683,7 +688,7 @@ type [<ReferenceEquality>] VulkanContext =
     static member private createRenderTimestampPools (physicalDevice : PhysicalDevice) =
         let limits = physicalDevice.Properties.limits
         if  Constants.Render.RenderTiming &&
-            limits.timestampComputeAndGraphics = VkBool32.True &&
+            physicalDevice.TimestampValidBits > 0 &&
             limits.timestampPeriod > 0.0f then
             Array.init Constants.Vulkan.FramesInFlight (fun i ->
                 let mutable info = VkQueryPoolCreateInfo ()
@@ -706,31 +711,60 @@ type [<ReferenceEquality>] VulkanContext =
                 context.RenderTimestampCounts_[Hl.FrameIndex] <- inc index
                 index
             else
+                context.RenderTimingExhausted_[Hl.FrameIndex] <- true
                 Log.warnOnce "Render timestamps exhausted for a frame; increase Constants.Vulkan.RenderTimestampCountMax."
                 -1
         else -1
 
+    /// Measure timestamps modulo the graphics queue's counter width.
+    static member private measureRenderTimings bits period elapsed (timestamps : uint64 array) timings =
+
+        // reject intervals long enough to hide a full turn of the counter
+        if bits > 0 && elapsed < Math.ScaleB (double period, bits) then
+
+            // order parents before children and discard bits outside the counter
+            let mask = UInt64.MaxValue >>> (64 - bits)
+            let timingsOrdered = Seq.sortBy (fun struct (_, _, timestampStart, _) -> timestampStart) timings
+            let renderTimings =
+                [for struct (name, depth, timestampStart, timestampEnd) in timingsOrdered ->
+                    let ticks = (timestamps[timestampEnd] - timestamps[timestampStart]) &&& mask
+                    { Name = name; Depth = depth; Milliseconds = single ticks * period / 1000000.0f }]
+            (RenderTimingComplete, renderTimings)
+        else (RenderTimingAmbiguous, [])
+
     /// Read back the render timings of the frame in flight that's just been awaited.
     static member private readRenderTimings context =
-        let timings = context.RenderTimings_[Hl.FrameIndex]
-        let timestampCount = context.RenderTimestampCounts_[Hl.FrameIndex]
-        if timings.Count > 0 && timestampCount > 0 then
-            let timestamps = Array.zeroCreate<uint64> timestampCount
-            use timestampsPin = new ArrayPin<_> (timestamps)
-            let result =
-                DeviceApi.vkGetQueryPoolResults
-                    (context.RenderTimestampPools_[Hl.FrameIndex], 0u, uint timestampCount,
-                     unativeint (timestampCount * sizeof<uint64>), NativePtr.toVoidPtr timestampsPin.Pointer, uint64 sizeof<uint64>,
-                     VkQueryResultFlags.Bit64)
-            if result = VkResult.Success then // NOTE: an abandoned frame's timestamps may never have been written.
-                let timingsOrdered = Seq.sortBy (fun struct (_, _, timestampStart, _) -> timestampStart) timings // parents first
-                let renderTimings =
-                    [|for struct (name, depth, timestampStart, timestampEnd) in timingsOrdered ->
-                        let ticks = timestamps[timestampEnd] - timestamps[timestampStart]
-                        { Name = name; Depth = depth; Milliseconds = single ticks * context.RenderTimestampPeriod_ / 1000000.0f }|]
-                Hl.setRenderTimings renderTimings
+        let index = Hl.FrameIndex
+        let frameNumber = context.RenderTimingFrames_[index]
+        let timings = context.RenderTimings_[index]
+        let timestampCount = context.RenderTimestampCounts_[index]
+
+        // publish even empty or failed reads so a poll never attributes old timings to a new frame
+        if frameNumber <> 0L then
+            let partial = context.RenderTimingExhausted_[index] || timestampCount <> timings.Count * 2
+            let (status, renderTimings) =
+                if partial then (RenderTimingPartial, []) // incomplete nesting cannot be displayed as a tree
+                elif timings.Count > 0 then
+                    let timestamps = Array.zeroCreate<uint64> timestampCount
+                    use timestampsPin = new ArrayPin<_> (timestamps)
+                    let result =
+                        DeviceApi.vkGetQueryPoolResults
+                            (context.RenderTimestampPools_[index], 0u, uint timestampCount,
+                             unativeint (timestampCount * sizeof<uint64>), NativePtr.toVoidPtr timestampsPin.Pointer, uint64 sizeof<uint64>,
+                             VkQueryResultFlags.Bit64)
+                    if result = VkResult.Success then
+                        let elapsed = Diagnostics.Stopwatch.GetElapsedTime(context.RenderTimingStarts_[index]).TotalNanoseconds
+                        VulkanContext.measureRenderTimings context.PhysicalDevice_.TimestampValidBits
+                            context.RenderTimestampPeriod_ elapsed timestamps timings
+                    else (RenderTimingFailed, [])
+                else (RenderTimingEmpty, [])
+            Hl.setRenderTimingFrameOpt (Some { FrameNumber = frameNumber; Status = status; Timings = renderTimings })
+
+        // release the slot even when its frame was abandoned
         timings.Clear ()
-        context.RenderTimestampCounts_[Hl.FrameIndex] <- 0
+        context.RenderTimingFrames_[index] <- 0L
+        context.RenderTimingExhausted_[index] <- false
+        context.RenderTimestampCounts_[index] <- 0
 
     /// Begin a timing of the current frame's gpu work, labeled for debugging and profiling tools when render debugging
     /// and timed when render timing. Timings may nest, and every one begun must be ended in the same frame.
@@ -878,7 +912,13 @@ type [<ReferenceEquality>] VulkanContext =
 
             // submit commands
             Hl.insertQueueDebugLabel (if finalizeFrame then "Frame Submit" else "Render Submit") vkQueue
-            DeviceApi.vkQueueSubmit (vkQueue, 1u, &&submitInfo, renderFenceOpt) |> Hl.check
+            let result = DeviceApi.vkQueueSubmit (vkQueue, 1u, &&submitInfo, renderFenceOpt)
+            Hl.check result
+
+            // associate the frame number with the fence only on successful final submission
+            if  finalizeFrame && result = VkResult.Success &&
+                not context.FrameAbandoned_ && context.RenderTimestampPools_.Length > 0 then
+                context.RenderTimingFrames_[Hl.FrameIndex] <- Hl.FrameNumber
 
         // advance cursor
         context.RenderCommandBuffersCursor_ <- inc context.RenderCommandBuffersCursor_
@@ -933,6 +973,7 @@ type [<ReferenceEquality>] VulkanContext =
             Log.warn "Render timings were begun without being ended last frame."
             context.RenderTimingsOpen_.Clear ()
         if context.RenderTimestampPools_.Length > 0 then
+            context.RenderTimingStarts_[Hl.FrameIndex] <- Diagnostics.Stopwatch.GetTimestamp ()
             let queryPool = context.RenderTimestampPools_[Hl.FrameIndex]
             DeviceApi.vkCmdResetQueryPool (context.RenderCommandBuffer, queryPool, 0u, uint Constants.Vulkan.RenderTimestampCountMax)
 
@@ -1081,6 +1122,7 @@ type [<ReferenceEquality>] VulkanContext =
             let textureFence = Hl.createFence "Texture Fence" false
 
             // setup render timestamp pools when render timing
+            Hl.setRenderTimingFrameOpt None
             let renderTimestampPools = VulkanContext.createRenderTimestampPools physicalDevice
 
             // setup swapchain
@@ -1111,6 +1153,9 @@ type [<ReferenceEquality>] VulkanContext =
                   TextureFence_ = textureFence
                   RenderTimestampPools_ = renderTimestampPools
                   RenderTimestampPeriod_ = physicalDevice.Properties.limits.timestampPeriod
+                  RenderTimingFrames_ = Array.zeroCreate renderTimestampPools.Length
+                  RenderTimingStarts_ = Array.zeroCreate renderTimestampPools.Length
+                  RenderTimingExhausted_ = Array.zeroCreate renderTimestampPools.Length
                   RenderTimestampCounts_ = Array.zeroCreate Constants.Vulkan.FramesInFlight
                   RenderTimings_ = Array.init Constants.Vulkan.FramesInFlight (fun _ -> List ())
                   RenderTimingsOpen_ = Stack ()

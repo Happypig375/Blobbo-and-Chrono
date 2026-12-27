@@ -3508,6 +3508,16 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
             | None -> McpError ("No asset '" + args.AssetName + "' is in package '" + args.PackageName + "'.")
         | None -> McpError ("No package '" + args.PackageName + "' is loaded.")
 
+    let private describeRenderTimingFrame (frame : Vulkan.RenderTimingFrame) =
+        let status =
+            match frame.Status with
+            | Vulkan.RenderTimingComplete -> "complete"
+            | Vulkan.RenderTimingEmpty -> "no timings"
+            | Vulkan.RenderTimingPartial -> "incomplete timings"
+            | Vulkan.RenderTimingFailed -> "readback failed"
+            | Vulkan.RenderTimingAmbiguous -> "counter wrap uncertain"
+        "GPU frame " + string frame.FrameNumber + " (" + status + ")"
+
     let private getMetrics (world : World) =
         let fps =
             match (Seq.tryHead McpFrameTimes, Seq.tryLast McpFrameTimes) with
@@ -3531,14 +3541,12 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
          "  Render messages: " + String.Format ("{0:f3}", timers.RenderMessagesTimer.Elapsed.TotalMilliseconds)
          "  ImGui: " + String.Format ("{0:f3}", timers.ImGuiTime.TotalMilliseconds)
          "  Main thread: " + String.Format ("{0:f3}", timers.MainThreadTime.TotalMilliseconds)
-         match Vulkan.Hl.getRenderTimings () with
-         | [||] -> "Last frame render timing milliseconds: unavailable (measured only when RenderTiming is enabled)"
-         | renderTimings ->
-            "Last frame render timing milliseconds:\n" +
-            (renderTimings
-             |> Array.map (fun renderTiming ->
-                String (' ', 2 + renderTiming.Depth * 2) + renderTiming.Name + ": " + String.Format ("{0:f3}", renderTiming.Milliseconds))
-             |> String.join "\n")]
+         match Vulkan.Hl.tryGetRenderTimingFrame () with
+         | Some frame ->
+            describeRenderTimingFrame frame
+            for timing in frame.Timings do
+                String (' ', 2 + timing.Depth * 2) + timing.Name + ": " + String.Format ("{0:f3} ms", timing.Milliseconds)
+         | None -> "Render timings unavailable (measured only when RenderTiming is enabled)."]
         |> String.join "\n"
 
     let private captureViewport (args : McpArguments.CaptureViewport) world =
@@ -6232,10 +6240,12 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
 
             // render timings of the latest frame measured as a tree, each expandable to the timings within it, the
             // first levels starting expanded
-            match Vulkan.Hl.getRenderTimings () with
-            | [||] -> ImGui.TextWrapped "Render timings are measured only when RenderTiming is enabled."
-            | renderTimings ->
-                if ImGui.BeginTable ("RenderTiming", 2, ImGuiTableFlags.RowBg ||| ImGuiTableFlags.SizingStretchProp) then
+            match Vulkan.Hl.tryGetRenderTimingFrame () with
+            | Some frame ->
+                ImGui.TextWrapped (describeRenderTimingFrame frame)
+                if  not frame.Timings.IsEmpty &&
+                    ImGui.BeginTable ("RenderTiming", 2, ImGuiTableFlags.RowBg ||| ImGuiTableFlags.SizingStretchProp) then
+                    let renderTimings = List.toArray frame.Timings
                     ImGui.TableSetupColumn "Timing"
                     ImGui.TableSetupColumn "Milliseconds"
                     ImGui.TableHeadersRow ()
@@ -6264,6 +6274,7 @@ DockSpace           ID=0x7C6B3D9B Window=0xA87D555D Pos=0,0 Size=1280,720 Split=
                         let depthNext = if index < renderTimings.Length then renderTimings[index].Depth else 0
                         for _ in depthNext .. dec depthOpen do ImGui.TreePop ()
                     ImGui.EndTable ()
+            | None -> ImGui.TextWrapped "Render timings are measured only when RenderTiming is enabled."
         ImGui.End ()
 
     let private imGuiMetricsWindow (world : World) =

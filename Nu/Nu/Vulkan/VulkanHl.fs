@@ -329,6 +329,20 @@ type [<Struct>] RenderTiming =
       Depth : int // how many timings the timing is nested in
       Milliseconds : single }
 
+/// Whether a submitted frame's GPU timings could be measured in full.
+type RenderTimingStatus =
+    | RenderTimingComplete
+    | RenderTimingEmpty
+    | RenderTimingPartial
+    | RenderTimingFailed
+    | RenderTimingAmbiguous
+
+/// The GPU timings of a frame whose render fence has signaled.
+type RenderTimingFrame =
+    { FrameNumber : int64
+      Status : RenderTimingStatus
+      Timings : RenderTiming list }
+
 /// Vulkan operations.
 [<AutoOpen>]
 module Vulkan =
@@ -410,7 +424,7 @@ module Hl =
 
     // the render timings of the latest frame measured
     let mutable private RenderTimingsLock = obj ()
-    let mutable private RenderTimings : RenderTiming array = [||]
+    let mutable private RenderTimingFrameOpt : RenderTimingFrame option = None
 
     // draw counters, running for the frame being rendered and latched for the last frame rendered so that they can be
     // read from another thread without catching a frame partway through
@@ -524,13 +538,19 @@ module Hl =
             DrawCallCount <- inc DrawCallCount
             if drawScope then DrawScopeCount <- inc DrawScopeCount )
 
-    /// Set the render timings of the latest frame measured.
-    let internal setRenderTimings renderTimings =
-        lock RenderTimingsLock (fun () -> RenderTimings <- renderTimings)
+    /// Publish a frame and its timings together.
+    let internal setRenderTimingFrameOpt frameOpt =
+        lock RenderTimingsLock (fun () -> RenderTimingFrameOpt <- frameOpt)
 
-    /// Get the render timings of the latest frame measured, which are measured only under RenderTiming.
+    /// Attempt to get the latest retired frame, including empty or unavailable timings.
+    let tryGetRenderTimingFrame () =
+        lock RenderTimingsLock (fun () -> RenderTimingFrameOpt)
+
+    /// Get the render timings of the latest retired frame, measured only under RenderTiming.
     let getRenderTimings () =
-        lock RenderTimingsLock (fun () -> RenderTimings)
+        match tryGetRenderTimingFrame () with
+        | Some frame -> List.toArray frame.Timings
+        | None -> [||]
 
     /// Reset the running counts of draw events, latching them as the counts of the last frame rendered.
     let resetDrawCounters () =
