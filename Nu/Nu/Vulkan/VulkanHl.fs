@@ -277,6 +277,39 @@ type DescriptorType =
         | UniformBuffer -> VkDescriptorType.UniformBuffer
         | StorageBuffer -> VkDescriptorType.StorageBuffer
 
+/// The encoding of the bytes in a texture's mip levels.
+[<RequireQualifiedAccess>]
+type TextureEncoding =
+    | Bgra8
+    | Rgba8
+    | Bc3
+    | Bc5
+    | Astc
+
+    /// Whether device selection requires support for this encoding on the current platform.
+    member this.Supported =
+        match this with
+        | TextureEncoding.Bgra8 | TextureEncoding.Rgba8 -> true
+        | TextureEncoding.Bc3 | TextureEncoding.Bc5 -> Constants.Render.TextureBlockCompression = BcCompression
+        | TextureEncoding.Astc -> Constants.Render.TextureBlockCompression = AstcCompression
+
+    member this.BlockCompressed =
+        match this with
+        | TextureEncoding.Bgra8 | TextureEncoding.Rgba8 -> false
+        | TextureEncoding.Bc3 | TextureEncoding.Bc5 | TextureEncoding.Astc -> true
+
+    member this.ImageFormat =
+        match this with
+        | TextureEncoding.Bgra8 | TextureEncoding.Rgba8 -> ImageFormat.Rgba8
+        | TextureEncoding.Bc3 -> ImageFormat.Bc3
+        | TextureEncoding.Bc5 -> ImageFormat.Bc5
+        | TextureEncoding.Astc -> ImageFormat.Astc
+
+    member this.PixelFormat =
+        match this with
+        | TextureEncoding.Bgra8 -> Bgra
+        | TextureEncoding.Rgba8 | TextureEncoding.Bc3 | TextureEncoding.Bc5 | TextureEncoding.Astc -> Rgba
+
 /// The compression to use for a texture, if any.
 type TextureCompression =
     | Uncompressed
@@ -1332,11 +1365,27 @@ module Hl =
         formatStr.StartsWith "DxgiFormatBc" ||
         formatStr.StartsWith "DxgiFormatAtc"
 
+    /// Identify the block encoding selected by Pfim from the dds header.
+    let tryGetCompressedDdsEncoding (dds : Dds) =
+        match dds with
+        | :? Dxt5Dds when isNull dds.Header10 || dds.Header10.DxgiFormat = DxgiFormat.BC3_UNORM -> Some TextureEncoding.Bc3
+        | :? Pfim.dds.Bc5Dds when isNull dds.Header10 || dds.Header10.DxgiFormat = DxgiFormat.BC5_UNORM -> Some TextureEncoding.Bc5
+        | _ -> None
+
+    /// Identify the encoding of a 2d ktx image from its OpenGL type, format and internal format.
+    let tryGetKtxEncoding (ktx : KtxFile) =
+        let header = ktx.header
+        match (uint header.GlType, uint header.GlFormat, uint header.GlInternalFormat) with
+        | (0x1401u, 0x80E1u, 0x8058u) -> Some TextureEncoding.Bgra8
+        | (0x1401u, 0x1908u, 0x8058u) -> Some TextureEncoding.Rgba8
+        | (0u, 0u, 0x83F3u) -> Some TextureEncoding.Bc3
+        | (0u, 0u, 0x8DBDu) -> Some TextureEncoding.Bc5
+        | (0u, 0u, 0x93B0u) -> Some TextureEncoding.Astc
+        | _ -> None
+
     /// Detect that a ktx file uses a compressed representation.
     let detectTextureCompressionKtx (ktx : KtxFile) =
-        let format = ktx.header.GlInternalFormat
-        let formatStr = string format
-        formatStr.StartsWith "GlCompressed"
+        uint ktx.header.GlType = 0u && uint ktx.header.GlFormat = 0u
 
     /// Write the binary header of a ktx file.
     /// Implementation based on https://registry.khronos.org/KTX/specs/1.0/ktxspec.v1.html

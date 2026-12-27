@@ -401,7 +401,7 @@ module Texture3dData =
 /// each of its mipmaps halving that depth.
 type TextureData =
     | TextureDataDotNet of Metadata : TextureMetadata * Bytes : byte array
-    | TextureDataMipmap of Metadata : TextureMetadata * BlockCompressed : bool * Bytes : byte array * Mipmaps : (Vector2i * byte array) array
+    | TextureDataMipmap of Metadata : TextureMetadata * Encoding : TextureEncoding * Bytes : byte array * Mipmaps : (Vector2i * byte array) array
     | TextureDataNative of Metadata : TextureMetadata * TextureDataPtr : nativeint * Disposer : IDisposable
     
     /// Whether the texture can be loaded lazily.
@@ -422,7 +422,7 @@ type TextureData =
     member this.Bytes =
         match this with
         | TextureDataDotNet (_, bytes) -> (false, bytes)
-        | TextureDataMipmap (_, compressed, bytes, _) -> (compressed, bytes)
+        | TextureDataMipmap (_, encoding, bytes, _) -> (encoding.BlockCompressed, bytes)
         | TextureDataNative (metadata, textureDataPtr, _) ->
             let bytes = Array.zeroCreate<byte> (metadata.TextureWidth * metadata.TextureHeight * sizeof<uint>)
             Marshal.Copy (textureDataPtr, bytes, 0, bytes.Length)
@@ -433,7 +433,7 @@ type TextureData =
         let (resolution, bytes) = texture3d.Texture3dMips[0]
         let metadata = TextureMetadata.make3d resolution.X resolution.Y resolution.Z
         let mipmaps = texture3d.Texture3dMips |> Array.tail |> Array.map (fun (resolution, bytes) -> (resolution.V2i, bytes))
-        TextureDataMipmap (metadata, false, bytes, mipmaps)
+        TextureDataMipmap (metadata, TextureEncoding.Rgba8, bytes, mipmaps)
 
     static member private tryCreateFromBitmap (bitmap : Drawing.Bitmap) (source : IDisposable) =
         let data = bitmap.LockBits (Drawing.Rectangle (0, 0, bitmap.Width, bitmap.Height), Drawing.Imaging.ImageLockMode.ReadOnly, Drawing.Imaging.PixelFormat.Format32bppArgb)
@@ -492,16 +492,19 @@ type TextureData =
                     let config = PfimConfig (decompress = false)
                     use dds = Dds.Create (fileStream, config)
                     if dds.Compressed then
-                        if int dds.Header.MipMapCount <= 1 && (dds.Width > 4 || dds.Height > 4) then
-                            Log.info ("Block-compressed texture '" + filePath + "' has no mipmaps and will be rendered without mip filtering; consider exporting it with mipmaps.")
-                        let (resolution, bytes, mipmapBytesArray) = Hl.formatCompressedPfdds minimal dds
-                        let metadata = TextureMetadata.make resolution.X resolution.Y
-                        Some (TextureDataMipmap (metadata, true, bytes, mipmapBytesArray))
+                        match Hl.tryGetCompressedDdsEncoding dds with
+                        | Some encoding when encoding.Supported ->
+                            if int dds.Header.MipMapCount <= 1 && (dds.Width > 4 || dds.Height > 4) then
+                                Log.info ("Block-compressed texture '" + filePath + "' has no mipmaps and will be rendered without mip filtering; consider exporting it with mipmaps.")
+                            let (resolution, bytes, mipmapBytesArray) = Hl.formatCompressedPfdds minimal dds
+                            let metadata = TextureMetadata.make resolution.X resolution.Y
+                            Some (TextureDataMipmap (metadata, encoding, bytes, mipmapBytesArray))
+                        | Some _ | None -> Log.info ("Unsupported dds block encoding in '" + filePath + "'."); None
                     else
                         match Hl.tryFormatUncompressedPfimage minimal dds with
                         | Some (resolution, bytes, mipmapBytesArray) ->
                             let metadata = TextureMetadata.make resolution.X resolution.Y
-                            Some (TextureDataMipmap (metadata, false, bytes, mipmapBytesArray))
+                            Some (TextureDataMipmap (metadata, TextureEncoding.Bgra8, bytes, mipmapBytesArray))
                         | None -> None
                 with _ -> None
 
@@ -509,27 +512,34 @@ type TextureData =
             elif fileExtension = ".ktx" then
                 try use fileStream = File.OpenRead filePath
                     let ktx = KtxFile.Load fileStream
-                    let compressed = Hl.detectTextureCompressionKtx ktx
-                    let bytesArray =
-                        ktx.MipMaps
-                        |> Array.ofSeq
-                        |> Array.map (fun mip ->
-                            let resolution = v2i (int mip.Width) (int mip.Height)
-                            let bytes = mip.Faces[0].Data
-                            (resolution, bytes))
-                    match bytesArray with
-                    | [|(resolution, _)|] when compressed && (resolution.X > 4 || resolution.Y > 4) ->
-                        Log.info ("Block-compressed texture '" + filePath + "' has no mipmaps and will be rendered without mip filtering; consider exporting it with mipmaps.")
-                    | _ -> ()
-                    if minimal && bytesArray.Length > Constants.Render.TextureMinimalMipmapIndex then
-                        let bytesArray = Array.skip Constants.Render.TextureMinimalMipmapIndex bytesArray
-                        let (resolution, bytes) = Array.head bytesArray
+                    match Hl.tryGetKtxEncoding ktx with
+                    | Some encoding when encoding.Supported ->
+
+                        // validate the mip levels before selecting the ones to upload
+                        let levels =
+                            ktx.MipMaps
+                            |> Seq.map (fun mip ->
+                                let resolution = v2i (int mip.Width) (int mip.Height)
+                                let bytes = mip.Faces[0].Data
+                                let (width, height) = (int64 resolution.X, int64 resolution.Y)
+                                let size =
+                                    if encoding.BlockCompressed
+                                    then ((width + 3L) / 4L) * ((height + 3L) / 4L) * 16L
+                                    else Checked.(*) (width * height) 4L
+                                if width <= 0L || height <= 0L || size <> int64 bytes.Length then
+                                    failwith "Invalid ktx mip level size."
+                                (resolution, bytes))
+                            |> Array.ofSeq
+                        let levels =
+                            if minimal && levels.Length > Constants.Render.TextureMinimalMipmapIndex
+                            then Array.skip Constants.Render.TextureMinimalMipmapIndex levels
+                            else levels
+                        let (resolution, bytes) = Array.head levels
+                        if ktx.header.NumberOfMipmapLevels <= 1u && encoding.BlockCompressed && (resolution.X > 4 || resolution.Y > 4) then
+                            Log.info ("Block-compressed texture '" + filePath + "' has no mipmaps and will be rendered without mip filtering; consider exporting it with mipmaps.")
                         let metadata = TextureMetadata.make resolution.X resolution.Y
-                        Some (TextureDataMipmap (metadata, compressed, bytes, Array.tail bytesArray))
-                    else
-                        let (resolution, bytes) = Array.head bytesArray
-                        let metadata = TextureMetadata.make resolution.X resolution.Y
-                        Some (TextureDataMipmap (metadata, compressed, bytes, Array.tail bytesArray))
+                        Some (TextureDataMipmap (metadata, encoding, bytes, Array.tail levels))
+                    | Some _ | None -> Log.info ("Unsupported ktx encoding in '" + filePath + "'."); None
                 with _ -> None
         
             // attempt to load data as tga
@@ -717,6 +727,9 @@ type [<CustomEquality; NoComparison>] TextureInternal =
     /// The image format.
     member this.ImageFormat = this.ImageFormat_
 
+    /// The channel mapping for the image view.
+    member this.PixelFormat = this.PixelFormat_
+
     /// The mip level count.
     member this.MipLevels = this.MipLevels_
 
@@ -821,17 +834,8 @@ type [<CustomEquality; NoComparison>] TextureInternal =
             TextureInternal.uploadArray metadata 0 0 bytes thread textureInternal context
             if mipmaps then TextureInternal.generateMipmaps metadata 0 thread textureInternal context
             textureInternal
-        | TextureDataMipmap (metadata, blockCompressed, bytes, mipmapBytesArray) ->
+        | TextureDataMipmap (metadata, encoding, bytes, mipmapBytesArray) ->
 
-            // handle all compression scenarios
-            let compression =
-                if blockCompressed then
-                    if compression.IsUncompressed then
-                        Log.info "Potential inadvertent block-compression of texture (place a breakpoint here for more detail)."
-                        ColorCompression // continue with compression in order to avoid AVE
-                    else compression
-                else Uncompressed
-        
             // a texture whose metadata has depth is a 3d texture
             let textureType = if metadata.TextureDepth > 1 then Texture3d metadata.TextureDepth else Texture2d
 
@@ -841,13 +845,12 @@ type [<CustomEquality; NoComparison>] TextureInternal =
             let mipmapMode =
                 if mipmapBytesArray.Length > 0 then
                     MipmapManual (inc mipmapBytesArray.Length)
-                elif mipmaps && textureType.IsTexture2d && not blockCompressed then
+                elif mipmaps && textureType.IsTexture2d && not encoding.BlockCompressed then
                     MipmapAuto
                 else MipmapNone
 
             // create texture and upload original image
-            let pixelFormat = if textureType.IsTexture3d then Rgba else compression.PixelFormat // 3d data comes in as rgba
-            let textureInternal = TextureInternal.create name mipmapMode AttachmentNone textureType VkImageUsageFlags.None compression.ImageFormat pixelFormat metadata context
+            let textureInternal = TextureInternal.create name mipmapMode AttachmentNone textureType VkImageUsageFlags.None encoding.ImageFormat encoding.PixelFormat metadata context
             TextureInternal.uploadArray metadata 0 0 bytes thread textureInternal context
 
             // populate mipmaps as determined, each halving the depth of a 3d texture

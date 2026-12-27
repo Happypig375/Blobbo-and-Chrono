@@ -80,18 +80,20 @@ module CubeMap =
                 match TextureData.tryCreate false faceFilePath with
                 | Some textureData ->
 
-                    // check for face mismatch
+                    // all six faces share the first face's image format and channel mapping
                     match textureInternalOpt with
                     | Some textureInternal ->
                         let metadata = textureData.Metadata
                         let metadataFirst = textureInternal.TextureMetadata
-                        let compression = match textureData with TextureDataMipmap (_, true, _, _) -> ColorCompression | _ -> Uncompressed
+                        let encoding = match textureData with TextureDataMipmap (_, encoding, _, _) -> encoding | _ -> TextureEncoding.Bgra8
                         if metadata.TextureWidth <> metadataFirst.TextureWidth || metadata.TextureHeight <> metadataFirst.TextureHeight then
                             let resolutionStr = string metadata.TextureWidth + "x" + string metadata.TextureHeight
                             let resolutionFirstStr = string metadataFirst.TextureWidth + "x" + string metadataFirst.TextureHeight
                             errorOpt <- Some ("Cube map face '" + faceFilePath + "' is " + resolutionStr + " but the first face is " + resolutionFirstStr + ".")
-                        elif compression.ImageFormat <> textureInternal.ImageFormat then
-                            errorOpt <- Some ("Cube map face '" + faceFilePath + "' is " + scstring compression.ImageFormat + " but the first face is " + scstring textureInternal.ImageFormat + ".")
+                        elif encoding.ImageFormat <> textureInternal.ImageFormat then
+                            errorOpt <- Some ("Cube map face '" + faceFilePath + "' is " + scstring encoding.ImageFormat + " but the first face is " + scstring textureInternal.ImageFormat + ".")
+                        elif encoding.PixelFormat <> textureInternal.PixelFormat then
+                            errorOpt <- Some ("Cube map face '" + faceFilePath + "' uses " + scstring encoding.PixelFormat + " but the first face uses " + scstring textureInternal.PixelFormat + ".")
                     | None -> ()
 
                     // upload face
@@ -109,15 +111,14 @@ module CubeMap =
                         TextureInternal.uploadArray metadata 0 i bytes thread textureInternal context
                     | TextureDataMipmap (metadata, _, _, _) when metadata.TextureDepth > 1 ->
                         errorOpt <- Some ("Could not use 3d texture '" + faceFilePath + "' as a cube map face.")
-                    | TextureDataMipmap (metadata, compressed, bytes, _) ->
+                    | TextureDataMipmap (metadata, encoding, bytes, _) ->
                         let textureInternal =
                             match textureInternalOpt with
                             | Some textureInternal -> textureInternal
                             | None ->
-                                let compression = if compressed then ColorCompression else Uncompressed
                                 TextureInternal.create
                                     faceFilePath MipmapNone AttachmentNone TextureCubeMap VkImageUsageFlags.None
-                                    compression.ImageFormat compression.PixelFormat metadata context
+                                    encoding.ImageFormat encoding.PixelFormat metadata context
                         textureInternalOpt <- Some textureInternal
                         TextureInternal.uploadArray metadata 0 i bytes thread textureInternal context
                     | TextureDataNative (metadata, bytesPtr, disposer) ->
