@@ -77,6 +77,9 @@ type [<Struct>] private BodyUserData =
 
 type private VehicleTireState =
     { VehicleController : WheeledVehicleController // NOTE: held so its tire callback stays registered.
+      VehicleId : Guid
+      VehicleWheels : WheelWV array
+      mutable VehicleStepped : bool
       VehicleWheelSlips : Vector2 array } // the greatest longitudinal and lateral slip of each wheel during a step
 
 type [<Struct>] private BodyConstraintEvent =
@@ -153,6 +156,7 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
           Characters : Dictionary<BodyId, CharacterVirtual>
           VehicleConstraints : Dictionary<BodyId, VehicleConstraint>
           VehicleTireStates : Dictionary<BodyId, VehicleTireState>
+          mutable CompletedStepId : int64
           mutable BodyUnoptimizedCreationCount : int
           BodyContactLock : obj
           BodyContactEvents : BodyContactEvent HashSet
@@ -993,7 +997,15 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
                     let wheelSlip = wheelSlips[int wheelIndex]
                     wheelSlips[int wheelIndex] <- v2 (max wheelSlip.X (abs longitudinalSlip)) (max wheelSlip.Y (abs lateralSlip)))
             vehicleController.SetTireMaxImpulseCallback tireMaxImpulseCallback
-            physicsEngine.VehicleTireStates.Add (bodyId, { VehicleController = vehicleController; VehicleWheelSlips = wheelSlips })
+
+            // keep wheel handles with the vehicle so that sampling suspension needs no managed allocations
+            let tireState =
+                { VehicleController = vehicleController
+                  VehicleId = Guid.NewGuid ()
+                  VehicleWheels = Array.init wheelSlips.Length vehicleConstraint.GetWheel<WheelWV>
+                  VehicleStepped = false
+                  VehicleWheelSlips = wheelSlips }
+            physicsEngine.VehicleTireStates.Add (bodyId, tireState)
 
             // register step listener
             physicsEngine.PhysicsContext.AddStepListener vehicleConstraint
@@ -1752,6 +1764,7 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
           Characters = dictPlus HashIdentity.Structural []
           VehicleConstraints = dictPlus HashIdentity.Structural []
           VehicleTireStates = dictPlus HashIdentity.Structural []
+          CompletedStepId = 0L
           BodyUnoptimizedCreationCount = 0
           BodyContactLock = bodyContactLock
           BodyContactEvents = bodyContactEvents
@@ -1921,6 +1934,24 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
                       WheelLateralSlip = wheelSlip.Y
                       WheelContactOpt = contactOpt }
             | (_, _) -> None
+
+        member physicsEngine.TryCopyBodySuspension (wheels, bodyId) =
+            let mutable state = Unchecked.defaultof<VehicleTireState>
+            if  physicsEngine.VehicleTireStates.TryGetValue (bodyId, &state) &&
+                state.VehicleStepped && wheels.Length >= state.VehicleWheels.Length then
+
+                // Jolt retains the final substep on each wheel until the next update. copy only on demand.
+                for i in 0 .. dec state.VehicleWheels.Length do
+                    let wheel = state.VehicleWheels[i]
+                    let contact = wheel.HasContact
+                    wheels[i] <-
+                        { WheelHasContact = contact
+                          WheelSuspensionImpulse = if contact then wheel.SuspensionLambda else 0.0f }
+                ValueSome
+                    { SuspensionVehicleId = state.VehicleId
+                      SuspensionStepId = physicsEngine.CompletedStepId
+                      SuspensionWheelCount = state.VehicleWheels.Length }
+            else ValueNone
 
         member physicsEngine.GetBodyVehicleStateOpt bodyId =
             match physicsEngine.VehicleConstraints.TryGetValue bodyId with
@@ -2115,6 +2146,14 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
                         ("Jolt Physics internal error: " + scstring error + ". Consider increasing Constants.Physics." +
                          nameof Constants.Physics.Collision3dContactConstraintsMax + ".")
                 | _ -> ()
+
+                // distinguish completed updates, excluding inactive vehicles whose wheels may retain old impulses
+                physicsEngine.CompletedStepId <- inc physicsEngine.CompletedStepId
+                for KeyValue (bodyId, state) in physicsEngine.VehicleTireStates do
+                    let bodyID = physicsEngine.Bodies[bodyId]
+                    state.VehicleStepped <-
+                        physicsEngine.BodyUserData[bodyID].BodyEnabled &&
+                        physicsEngine.PhysicsContext.BodyInterface.IsActive &bodyID
 
                 // carry characters with ground that moved away from them during the physics update, which characters
                 // updated before it cannot follow since the ground was still in their way

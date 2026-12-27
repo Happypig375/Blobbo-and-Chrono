@@ -347,6 +347,17 @@ type [<Struct>] BodyWheelState =
       WheelLateralSlip : single // the slip angle across the wheel's direction of travel in radians, as for skidding
       WheelContactOpt : BodyWheelContact option }
 
+/// One wheel's suspension impulse in newton-seconds for the last collision substep, zero without contact.
+type [<Struct>] BodyWheelSuspension =
+    { WheelHasContact : bool
+      WheelSuspensionImpulse : single }
+
+/// Identifies a vehicle instance and the completed physics update shared by all its wheel samples.
+type [<Struct>] BodySuspensionStep =
+    { SuspensionVehicleId : Guid
+      SuspensionStepId : int64
+      SuspensionWheelCount : int }
+
 /// Describes the state of a vehicle as a whole, such as of its drivetrain.
 type [<Struct>] BodyVehicleState =
     { VehicleWheelCount : int

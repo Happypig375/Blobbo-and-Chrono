@@ -12,7 +12,7 @@ open Prime
 open Nu
 module PhysicsEngineQueryTests =
 
-    // NOTE: we test the 2D physics engines directly instead of via the World API since a stub world has no physics.
+    // NOTE: we test the physics engines directly instead of via the World API since a stub world has no physics.
 
     let private makeBodyProperties center bodyType sensor =
         { Enabled = true
@@ -176,3 +176,80 @@ module PhysicsEngineQueryTests =
                     joint.Length <- 0.1f // much shorter than the bodies are apart so that a breakable joint breaks
                     joint }
         jointExistsAndBreaksAsDeclared (AetherPhysicsEngine.make v3Zero) bodyJoint
+
+    let [<Test; NonParallelizable>] ``Jolt copies all suspension impulses from one completed update.`` () =
+        // drop a four-wheel vehicle onto level ground
+        Nu.init ()
+        let engine = JoltPhysicsEngine.make Constants.Physics.GravityDefault :> PhysicsEngine
+        let car = makeBodyId "Car"
+        let ground = makeBodyId "Ground"
+        let create bodyId properties =
+            engine.HandleMessage (CreateBodyMessage { BodyId = bodyId; BodyProperties = properties })
+        let box size = BoxShape { Size = size; TransformOpt = None; PropertiesOpt = None }
+        let drop () =
+            create car
+                { makeBodyProperties (v3 0.0f 3.0f 0.0f) Vehicle false with
+                    BodyShape = box (v3 2.0f 0.5f 5.0f)
+                    Gravity = GravityWorld
+                    Substance = Mass 1200.0f
+                    SleepingAllowed = false
+                    VehicleProperties = VehiclePropertiesJolt WheeledVehicleProperties.defaultProperties }
+        let wheels = Array.zeroCreate<BodyWheelSuspension> 4
+        let read () = engine.TryCopyBodySuspension (wheels, car)
+        let advance () = engine.TryIntegrate (GameTime.ofUpdates 1L) |> ignore
+        let collisionSteps = Constants.Physics.Collision3dSteps
+        try create ground
+                { makeBodyProperties (v3 0.0f -0.5f 0.0f) Static false with
+                    BodyShape = box (v3 50.0f 1.0f 50.0f) }
+            for steps in [1; 3] do
+                Constants.Physics.Collision3dSteps <- steps
+
+                // the new car has no sample until its first update, when it is still airborne
+                drop ()
+                Assert.IsTrue ((read ()).IsNone)
+                advance ()
+                let first = (read ()).Value
+                Assert.AreEqual (4, first.SuspensionWheelCount)
+                for wheel in wheels do
+                    Assert.IsFalse wheel.WheelHasContact
+                    Assert.AreEqual (0.0f, wheel.WheelSuspensionImpulse)
+
+                // skipping reads preserves the step gap, and the settled car loads the suspension
+                for _ in 1 .. 180 do advance ()
+                let landed = (read ()).Value
+                Assert.AreEqual (first.SuspensionStepId + 180L, landed.SuspensionStepId)
+                Assert.AreEqual (first.SuspensionVehicleId, landed.SuspensionVehicleId)
+                for wheel in wheels do
+                    Assert.IsTrue wheel.WheelHasContact
+                    Assert.Greater (wheel.WheelSuspensionImpulse, 0.0f)
+
+                // the settled wheels support the car's weight for one collision substep
+                let impulse = Array.sumBy (fun wheel -> wheel.WheelSuspensionImpulse) wheels
+                let expected = 1200.0f * -Constants.Physics.GravityDefault.Y * (GameTime.ofUpdates 1L).SecondsF / single steps
+                Assert.AreEqual (double expected, double impulse, double expected * 0.1)
+
+                // a short buffer stays untouched
+                let short = Array.zeroCreate<BodyWheelSuspension> 3
+                let before = Array.copy short
+                Assert.IsTrue ((engine.TryCopyBodySuspension (short, car)).IsNone)
+                Assert.AreEqual (before, short)
+
+                // duplicate and paused reads return the same step without allocating
+                engine.TryIntegrate (GameTime.ofUpdates 0L) |> ignore
+                Assert.AreEqual (landed, (read ()).Value)
+                let allocated = GC.GetAllocatedBytesForCurrentThread ()
+                for _ in 1 .. 100 do read () |> ignore
+                let bytes = GC.GetAllocatedBytesForCurrentThread () - allocated
+                Assert.AreEqual (0L, bytes)
+
+                // recreating the vehicle under the same body id starts a fresh generation
+                engine.HandleMessage (DestroyBodyMessage { BodyId = car })
+                Assert.IsTrue ((read ()).IsNone)
+                drop ()
+                Assert.IsTrue ((read ()).IsNone)
+                advance ()
+                Assert.AreNotEqual (landed.SuspensionVehicleId, (read ()).Value.SuspensionVehicleId)
+                engine.HandleMessage (DestroyBodyMessage { BodyId = car })
+        finally
+            Constants.Physics.Collision3dSteps <- collisionSteps
+            engine.CleanUp ()

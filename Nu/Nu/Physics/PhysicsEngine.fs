@@ -322,6 +322,9 @@ type PhysicsEngine =
     /// Get the given wheel's state (None if not a wheeled vehicle or invalid wheel).
     abstract GetBodyWheelStateOpt : wheelIndex : int * bodyId : BodyId -> BodyWheelState option
 
+    /// Copy all wheels in vehicle order, leaving the buffer untouched when too short or no sample is available.
+    abstract TryCopyBodySuspension : wheels : BodyWheelSuspension array * bodyId : BodyId -> BodySuspensionStep voption
+
     /// Get the state of the vehicle as a whole, such as of its drivetrain (None if not a wheeled vehicle).
     abstract GetBodyVehicleStateOpt : bodyId : BodyId -> BodyVehicleState option
     
@@ -395,6 +398,7 @@ type [<ReferenceEquality>] StubPhysicsEngine =
         member physicsEngine.GetBodySensor _ = failwith "No bodies in StubPhysicsEngine"
         member physicsEngine.GetBodyWheelModelMatrix (_, _, _, _) = failwith "No bodies in StubPhysicsEngine"
         member physicsEngine.GetBodyWheelStateOpt (_, _) = failwith "No bodies in StubPhysicsEngine"
+        member physicsEngine.TryCopyBodySuspension (_, _) = ValueNone
         member physicsEngine.GetBodyVehicleStateOpt _ = failwith "No bodies in StubPhysicsEngine"
         member physicsEngine.GetBodyJointExists _ = failwith "No body joints in StubPhysicsEngine"
         member physicsEngine.GetBodyJointBroken _ = failwith "No body joints in StubPhysicsEngine"

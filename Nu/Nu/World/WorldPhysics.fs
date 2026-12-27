@@ -235,6 +235,14 @@ module WorldPhysics =
                 Log.info ("Body for '" + scstring bodyId + "' not found.")
                 None
 
+        /// Copy suspension impulses in wheel order from the last substep of the latest completed physics update.
+        /// Repeated reads share a step id. A new vehicle id means the body was recreated. An unavailable sample
+        /// or short buffer returns ValueNone without writing.
+        static member tryCopyBodySuspension wheels bodyId (world : World) =
+            if world.Subsystems.PhysicsEngine3d.GetBodyExists bodyId then
+                world.Subsystems.PhysicsEngine3d.TryCopyBodySuspension (wheels, bodyId)
+            else world.Subsystems.PhysicsEngine2d.TryCopyBodySuspension (wheels, bodyId)
+
         /// Get the state of the vehicle body with the given body id as a whole, such as of its drivetrain.
         static member getBodyVehicleStateOpt bodyId (world : World) =
             if world.Subsystems.PhysicsEngine3d.GetBodyExists bodyId then

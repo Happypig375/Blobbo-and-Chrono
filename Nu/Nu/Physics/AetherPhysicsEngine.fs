@@ -899,6 +899,9 @@ and [<ReferenceEquality>] AetherPhysicsEngine =
         member physicsEngine.GetBodyWheelStateOpt (_, _) =
             None // no vehicle controller support
 
+        member physicsEngine.TryCopyBodySuspension (_, _) =
+            ValueNone // no vehicle controller support
+
         member physicsEngine.GetBodyVehicleStateOpt _ =
             None // no vehicle controller support
 
