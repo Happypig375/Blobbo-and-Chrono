@@ -30,6 +30,25 @@ type KeyedValueChangeData =
       PreviousOpt : obj option
       ValueOpt : obj option }
 
+/// A touch contact identified by (TouchId, FingerId), even if WindowId is zero.
+/// Position is normalized from the top left of the window. Timestamp is in SDL nanoseconds.
+[<Struct>]
+type TouchContact =
+    { TouchId : uint64
+      FingerId : uint64
+      WindowId : uint32
+      Timestamp : uint64
+      Position : Vector2 }
+
+/// An ordered touch change. Drop all captures on reset and never count a cancel as a tap.
+[<Struct>]
+type TouchChangeData =
+    | TouchDown of Contact : TouchContact
+    | TouchMotion of Contact : TouchContact
+    | TouchUp of Contact : TouchContact
+    | TouchCancel of Contact : TouchContact
+    | TouchReset
+
 /// The data for a mouse move event.
 type MouseMoveData =
     { Position : Vector2 }
@@ -278,6 +297,10 @@ module Events =
 
     /// Raised when a text gui gains focus.
     let FocusEvent = stoa<unit> "Focus/Event"
+
+    /// Raised for each finger change and on focus loss or window layout changes.
+    /// To avoid duplicate mouse actions, set SDL_TOUCH_MOUSE_EVENTS=0 before SDL initialization.
+    let TouchChangeEvent = stoa<TouchChangeData> "Touch/Change/Event"
 
     /// Raised when mouse movement occurs.
     let MouseMoveEvent = stoa<MouseMoveData> "Mouse/Move/Event"

@@ -1136,6 +1136,10 @@ module WorldModule2 =
             // synchronize view ports
             World.synchronizeViewports world
 
+        static member private publishTouchChange change world =
+            let eventTrace = EventTrace.debug "World" "processInput2" "TouchChange" EventTrace.empty
+            World.publishPlus change Nu.Game.Handle.TouchChangeEvent eventTrace Nu.Game.Handle true true world
+
         static member internal processInput2 (evt : SDL_Event) (world : World) =
             match evt.Type with
             | SDL_EventType.SDL_EVENT_QUIT ->
@@ -1147,6 +1151,9 @@ module WorldModule2 =
             | SDL_EventType.SDL_EVENT_WINDOW_RESTORED
             | SDL_EventType.SDL_EVENT_WINDOW_ENTER_FULLSCREEN
             | SDL_EventType.SDL_EVENT_WINDOW_LEAVE_FULLSCREEN ->
+
+                // invalidate captures tied to the previous layout
+                World.publishTouchChange TouchReset world
                 World.processWindowResize world
             | SDL_EventType.SDL_EVENT_WINDOW_FOCUS_GAINED ->
                 // NOTE: SDL clears key state on focus loss but not on focus gain, so a modifier pressed or released
@@ -1158,6 +1165,31 @@ module WorldModule2 =
             | SDL_EventType.SDL_EVENT_WINDOW_FOCUS_LOST ->
                 let io = ImGui.GetIO () // NOTE: lets imgui release the keys held as focus left, such as alt in alt-tab.
                 io.AddFocusEvent false
+
+                // release captures even if no finger up arrives
+                World.publishTouchChange TouchReset world
+            | SDL_EventType.SDL_EVENT_FINGER_DOWN
+            | SDL_EventType.SDL_EVENT_FINGER_MOTION
+            | SDL_EventType.SDL_EVENT_FINGER_UP
+            | SDL_EventType.SDL_EVENT_FINGER_CANCELED ->
+
+                // preserve device and finger identity even for windowless cancellations
+                let finger = evt.tfinger
+                let contact =
+                    { TouchId = uint64 finger.touchID
+                      FingerId = uint64 finger.fingerID
+                      WindowId = uint32 finger.windowID
+                      Timestamp = finger.timestamp
+                      Position = v2 finger.x finger.y }
+
+                // publish all phases through one address in SDL queue order
+                let change =
+                    match evt.Type with
+                    | SDL_EventType.SDL_EVENT_FINGER_DOWN -> TouchDown contact
+                    | SDL_EventType.SDL_EVENT_FINGER_MOTION -> TouchMotion contact
+                    | SDL_EventType.SDL_EVENT_FINGER_UP -> TouchUp contact
+                    | _ -> TouchCancel contact
+                World.publishTouchChange change world
             | SDL_EventType.SDL_EVENT_MOUSE_MOTION ->
                 let io = ImGui.GetIO ()
                 let pixelDensity = World.tryGetWindowPixelDensity world |> Option.defaultValue 1.0f

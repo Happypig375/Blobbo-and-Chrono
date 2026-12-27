@@ -5,9 +5,12 @@
 // See https://github.com/bryanedds/Nu/blob/master/License.md.
 
 namespace Nu.Tests
+#nowarn "51"
 open System
 open System.Diagnostics
+open System.Numerics
 open NUnit.Framework
+open SDL
 open Prime
 open Nu
 open Nu.Tests
@@ -68,6 +71,66 @@ module WorldTests =
         Assert.AreEqual ([(KeyboardKey.W, true); (KeyboardKey.LShift, true)], changes |> Seq.take 2 |> List.ofSeq)
         Assert.AreEqual (set [(KeyboardKey.W, false); (KeyboardKey.LShift, false)], changes |> Seq.skip 2 |> Set.ofSeq)
         World.cleanUp world
+
+    let [<Test>] ``Touch changes retain contact identity and queue order within a frame.`` () =
+
+        // listen for native touch changes in a headless game
+        Nu.init ()
+        let world = World.makeStub (constant None) { WorldConfig.defaultConfig with Accompanied = true } (TestPlugin ())
+        let changes = Collections.Generic.List ()
+        World.monitorLambda (fun event _ -> changes.Add event.Data; Cascade) Game.TouchChangeEvent Game world
+        Assert.IsTrue (SDL3.SDL_InitSubSystem SDL_InitFlags.SDL_INIT_EVENTS)
+        try
+
+            // feed the SDL queue with contacts sharing a finger id on different devices
+            let push (evt : SDL_Event) =
+                let mutable evt = evt
+                Assert.IsTrue (SDL3.SDL_PushEvent &&evt)
+            let finger phase contact =
+                let mutable evt = SDL_Event ()
+                evt.tfinger.``type`` <- phase
+                evt.tfinger.touchID <- LanguagePrimitives.EnumOfValue contact.TouchId
+                evt.tfinger.fingerID <- LanguagePrimitives.EnumOfValue contact.FingerId
+                evt.tfinger.windowID <- LanguagePrimitives.EnumOfValue contact.WindowId
+                evt.tfinger.timestamp <- contact.Timestamp
+                evt.tfinger.x <- contact.Position.X
+                evt.tfinger.y <- contact.Position.Y
+                push evt
+            let window phase =
+                let mutable evt = SDL_Event ()
+                evt.window.``type`` <- phase
+                push evt
+
+            // cross the drags, cancel one without a window and release the other
+            let a = { TouchId = 0x100000001UL; FingerId = 0x200000001UL; WindowId = 3u; Timestamp = 1UL; Position = v2 0.1f 0.2f }
+            let b = { a with TouchId = 1UL; Timestamp = 2UL; Position = v2 0.8f 0.7f }
+            let a' = { a with Timestamp = 3UL; Position = b.Position }
+            let b' = { b with Timestamp = 4UL; Position = a.Position }
+            let canceled = { a' with WindowId = 0u; Timestamp = 5UL }
+            finger SDL_EventType.SDL_EVENT_FINGER_DOWN a
+            finger SDL_EventType.SDL_EVENT_FINGER_DOWN b
+            finger SDL_EventType.SDL_EVENT_FINGER_MOTION a'
+            finger SDL_EventType.SDL_EVENT_FINGER_MOTION b'
+            finger SDL_EventType.SDL_EVENT_FINGER_CANCELED canceled
+            finger SDL_EventType.SDL_EVENT_FINGER_UP b'
+
+            // interrupt two drags and reuse the contact for a tap
+            finger SDL_EventType.SDL_EVENT_FINGER_DOWN a
+            window SDL_EventType.SDL_EVENT_WINDOW_FOCUS_LOST
+            finger SDL_EventType.SDL_EVENT_FINGER_DOWN b
+            window SDL_EventType.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+            finger SDL_EventType.SDL_EVENT_FINGER_DOWN a
+            finger SDL_EventType.SDL_EVENT_FINGER_UP a
+
+            // verify every transition reaches one subscription before the next frame
+            World.runWithoutCleanUp (fun world -> world.UpdateTime < 1L) ignore ignore ignore ignore ignore (Some ignore) world |> ignore
+            let expected =
+                [TouchDown a; TouchDown b; TouchMotion a'; TouchMotion b'; TouchCancel canceled; TouchUp b'
+                 TouchDown a; TouchReset; TouchDown b; TouchReset; TouchDown a; TouchUp a]
+            Assert.AreEqual (expected, List.ofSeq changes)
+        finally
+            SDL3.SDL_QuitSubSystem SDL_InitFlags.SDL_INIT_EVENTS
+            World.cleanUp world
 
     let [<Test; Category "Integration">] ``Run integration frame then clean up.`` () =
         Nu.init ()

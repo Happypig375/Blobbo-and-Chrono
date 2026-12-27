@@ -56,6 +56,7 @@ module WorldGameModule =
         member this.PostSelectEvent = Events.PostSelectEvent --> Game.Handle
         member this.TimeAdvanceEvent = Events.TimeAdvanceEvent --> Game.Handle
         member this.KeyedValueChangeEvent key = Events.KeyedValueChangeEvent key --> Game.Handle
+        member this.TouchChangeEvent = Events.TouchChangeEvent --> Game.Handle
         member this.MouseMoveEvent = Events.MouseMoveEvent --> Game.Handle
         member this.MouseDragEvent = Events.MouseDragEvent --> Game.Handle
         member this.MouseScrollEvent = Events.MouseScrollEvent --> Game.Handle
