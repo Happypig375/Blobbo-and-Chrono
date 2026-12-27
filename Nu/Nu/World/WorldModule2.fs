@@ -1116,21 +1116,26 @@ module WorldModule2 =
 
         static member internal processWindowResize (world : World) =
 
-            // ensure window size is a factor of display virtual resolution, going to full screen otherwise
+            // leave a maximized editor window at the desktop's chosen size when it fits a virtual frame
             let windowSize = World.getWindowSizeOtherwiseViewportSize world
-            let windowScalar =
-                max (single windowSize.X / single Constants.Render.DisplayVirtualResolution.X |> ceil |> int |> max 1)
-                    (single windowSize.Y / single Constants.Render.DisplayVirtualResolution.Y |> ceil |> int |> max 1)
-            let windowSize' = windowScalar * Constants.Render.DisplayVirtualResolution
-            World.trySetWindowSize windowSize' world
-            let windowSize'' = World.getWindowSizeOtherwiseViewportSize world
-            if windowSize''.X < windowSize'.X || windowSize''.Y < windowSize'.Y then
-                World.trySetWindowFullScreen true world
+            let resolution = Constants.Render.DisplayVirtualResolution
+            let maximized =
+                world.Accompanied && World.tryGetWindowMaximized world = Some true &&
+                windowSize.X >= resolution.X && windowSize.Y >= resolution.Y
+            if not maximized then
+                let windowScalar =
+                    max (single windowSize.X / single resolution.X |> ceil |> int |> max 1)
+                        (single windowSize.Y / single resolution.Y |> ceil |> int |> max 1)
+                let windowSize' = windowScalar * resolution
+                World.trySetWindowSize windowSize' world
+                let windowSize'' = World.getWindowSizeOtherwiseViewportSize world
+                if windowSize''.X < windowSize'.X || windowSize''.Y < windowSize'.Y then
+                    World.trySetWindowFullScreen true world
 
             // synchronize display virtual scalar
-            let windowSize'' = World.getWindowSizeOtherwiseViewportSize world
-            let xScalar = windowSize''.X / Constants.Render.DisplayVirtualResolution.X
-            let yScalar = windowSize''.Y / Constants.Render.DisplayVirtualResolution.Y
+            let windowSize = World.getWindowSizeOtherwiseViewportSize world
+            let xScalar = windowSize.X / resolution.X
+            let yScalar = windowSize.Y / resolution.Y
             Globals.Render.DisplayScalar <- min xScalar yScalar
 
             // synchronize view ports
