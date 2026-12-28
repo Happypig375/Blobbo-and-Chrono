@@ -1369,19 +1369,23 @@ module Hl =
     /// Identify the block encoding selected by Pfim from the dds header.
     let tryGetCompressedDdsEncoding (dds : Dds) =
         match dds with
-        | :? Dxt5Dds when isNull dds.Header10 || dds.Header10.DxgiFormat = DxgiFormat.BC3_UNORM -> Some TextureEncoding.Bc3
+        | :? Dxt5Dds when isNull dds.Header10 ||
+                          dds.Header10.DxgiFormat = DxgiFormat.BC3_UNORM ||
+                          dds.Header10.DxgiFormat = DxgiFormat.BC3_UNORM_SRGB -> Some TextureEncoding.Bc3
         | :? Pfim.dds.Bc5Dds when isNull dds.Header10 || dds.Header10.DxgiFormat = DxgiFormat.BC5_UNORM -> Some TextureEncoding.Bc5
         | _ -> None
 
     /// Identify the encoding of a 2d ktx image from its OpenGL type, format and internal format.
     let tryGetKtxEncoding (ktx : KtxFile) =
         let header = ktx.header
+
+        // retain the same image format for the linear and sRGB variants accepted by Nu.Pipe
         match (uint header.GlType, uint header.GlFormat, uint header.GlInternalFormat) with
         | (0x1401u, 0x80E1u, 0x8058u) -> Some TextureEncoding.Bgra8
         | (0x1401u, 0x1908u, 0x8058u) -> Some TextureEncoding.Rgba8
-        | (0u, 0u, 0x83F3u) -> Some TextureEncoding.Bc3
+        | (0u, 0u, 0x83F3u) | (0u, 0u, 0x8C4Fu) -> Some TextureEncoding.Bc3
         | (0u, 0u, 0x8DBDu) -> Some TextureEncoding.Bc5
-        | (0u, 0u, 0x93B0u) -> Some TextureEncoding.Astc
+        | (0u, 0u, 0x93B0u) | (0u, 0u, 0x93D0u) -> Some TextureEncoding.Astc
         | _ -> None
 
     /// Detect that a ktx file uses a compressed representation.
