@@ -311,6 +311,15 @@ module Render =
     let [<Uniform>] mutable ShadowDisplayScalarMax = match ConfigurationManager.AppSettings["ShadowDisplayScalarMax"] with null -> (if ResourceConstrained then 2 else 3) | value -> scvalue value
     let [<Literal>] ShadowTexturesMax = 24 // NOTE: remember to update SHADOW_TEXTURES_MAX in shaders when changing this!
     let [<Literal>] ShadowMapsMax = 24
+    // Physical capacities are fixed at startup. Shader offsets still use ShadowTexturesMax.
+    let [<Uniform>] mutable internal ShadowTextureBudget =
+        match ConfigurationManager.AppSettings["ShadowTextureBudget"] with
+        | null -> ShadowTexturesMax
+        | value -> Math.Clamp (scvalue<int> value, 1, ShadowTexturesMax)
+    let [<Uniform>] mutable internal ShadowMapBudget =
+        match ConfigurationManager.AppSettings["ShadowMapBudget"] with
+        | null -> ShadowMapsMax
+        | value -> Math.Clamp (scvalue<int> value, 1, ShadowMapsMax)
     let [<Literal>] ShadowCascadesMax = 1 // NOTE: remember to update SHADOW_CASCADES_MAX in shaders when changing this!
     let [<Literal>] ShadowCascadeLevels = 3 // NOTE: remember to update SHADOW_CASCADE_LEVELS_SIZE in shaders when changing this!
     let [<Uniform>] mutable ShadowCascadeSplitLambda = match ConfigurationManager.AppSettings["ShadowCascadeSplitLambda"] with null -> 0.75f | value -> scvalue value // blend of logarithmic (1) and uniform (0) cascade splits

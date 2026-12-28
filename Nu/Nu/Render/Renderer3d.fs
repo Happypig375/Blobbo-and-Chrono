@@ -6450,7 +6450,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         // collect shadowing spot and directional lights in the order World prioritized their shadows
         let spotAndDirectionalLightsArray =
             SortableLight.collectShadowingLightsIntoArray
-                Constants.Render.ShadowTexturesMax (fun lightType -> lightType = 1 || lightType = 2)
+                Constants.Render.ShadowTextureBudget (fun lightType -> lightType = 1 || lightType = 2)
                 renderer.ShadowLightIdList renderer.LightsDesiringShadows
             |> Array.filter (fun struct (_, _, _, _, lightDesireShadows) -> renderer.RendererConfig.LightShadowingEnabled && lightDesireShadows = 1)
 
@@ -6568,7 +6568,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         // collect shadowing point lights in the order World prioritized their shadows
         let pointLightsArray =
             SortableLight.collectShadowingLightsIntoArray
-                Constants.Render.ShadowMapsMax (fun lightType -> lightType = 0)
+                Constants.Render.ShadowMapBudget (fun lightType -> lightType = 0)
                 renderer.ShadowLightIdList renderer.LightsDesiringShadows
             |> Array.filter (fun struct (_, _, _, _, lightDesireShadows) -> renderer.RendererConfig.LightShadowingEnabled && lightDesireShadows = 1)
 
@@ -9030,9 +9030,9 @@ type [<ReferenceEquality>] VulkanRenderer3d =
               ShadowVistaFilePathOpts = dictPlus HashIdentity.Structural []
               ShadowVistaAttachmentsOpt = ValueNone
               ShadowVistaTextures = Array.create Constants.Render.ShadowCascadesMax whiteTexture
-              ShadowTextureLayersCleared = Array.create Constants.Render.ShadowTexturesMax ValueNone
-              ShadowTextureSlots = Array.init Constants.Render.ShadowTexturesMax (fun _ -> ShadowSlot.make 1)
-              ShadowMapSlots = Array.init Constants.Render.ShadowMapsMax (fun _ -> ShadowSlot.make 6)
+              ShadowTextureLayersCleared = Array.create Constants.Render.ShadowTextureBudget ValueNone
+              ShadowTextureSlots = Array.init Constants.Render.ShadowTextureBudget (fun _ -> ShadowSlot.make 1)
+              ShadowMapSlots = Array.init Constants.Render.ShadowMapBudget (fun _ -> ShadowSlot.make 6)
               ShadowSlotsTime = 0L
               ShadowCascadeLayersCleared = Array.create (Constants.Render.ShadowCascadesMax * Constants.Render.ShadowCascadeLevels) ValueNone
               CubeMapGeometry = cubeMapGeometry

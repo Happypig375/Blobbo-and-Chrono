@@ -46,6 +46,10 @@ module Configure =
                 | nameof Constants.Render.TextureMinimalMipmapIndex -> Constants.Render.TextureMinimalMipmapIndex <- scvalue value
                 | nameof Constants.Render.ShadowVirtualResolution -> Constants.Render.ShadowVirtualResolution <- scvalue value
                 | nameof Constants.Render.ShadowDisplayScalarMax -> Constants.Render.ShadowDisplayScalarMax <- scvalue value
+                | nameof Constants.Render.ShadowTextureBudget ->
+                    Constants.Render.ShadowTextureBudget <- Math.Clamp (scvalue<int> value, 1, Constants.Render.ShadowTexturesMax)
+                | nameof Constants.Render.ShadowMapBudget ->
+                    Constants.Render.ShadowMapBudget <- Math.Clamp (scvalue<int> value, 1, Constants.Render.ShadowMapsMax)
                 | nameof Constants.Render.ShadowCascadeSplitLambda -> Constants.Render.ShadowCascadeSplitLambda <- scvalue value
                 | nameof Constants.Render.ShadowVistaResolution -> Constants.Render.ShadowVistaResolution <- scvalue value
                 | nameof Constants.Render.SsaoResolutionDivisor -> Constants.Render.SsaoResolutionDivisor <- scvalue value
