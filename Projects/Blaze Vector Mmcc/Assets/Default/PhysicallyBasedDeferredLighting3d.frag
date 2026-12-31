@@ -1,6 +1,7 @@
 #version 450 core
 
 const float PI = 3.141592654;
+const float ROUGHNESS_STEP = 1.0 / 255.0;
 const float TWO_PI = PI * 2.0;
 const float PI_OVER_2 = PI / 2.0;
 const float ATTENUATION_CONSTANT = 1.0;
@@ -153,14 +154,19 @@ float worldToDepthView(float near, float far, mat4 viewProjection, vec4 position
 
 float distributionGGX(vec3 normal, vec3 h, float roughness)
 {
-    float a = roughness * roughness;
+    // represent a perfect mirror by the first positive material byte
+    float resolvedRoughness = roughness > 0.0 ? roughness : ROUGHNESS_STEP;
+    float a = resolvedRoughness * resolvedRoughness;
     float aPow2 = a * a;
     float nDotH = saturate(dot(normal, h));
     float nDotHPow2 = nDotH * nDotH;
-    float nom = aPow2;
-    float denom = nDotHPow2 * (aPow2 - 1.0) + 1.0;
-    denom = PI * denom * denom;
-    return nom / denom;
+
+    // keep the roughness contribution at exact alignment
+    precise float denom = (1.0 - nDotH) * (1.0 + nDotH) + nDotHPow2 * aPow2;
+
+    // divide in stages to avoid underflow for smooth coats
+    precise float distribution = (aPow2 / denom) / (PI * denom);
+    return distribution;
 }
 
 float geometrySchlickGGX(float nDotV, float roughness)
