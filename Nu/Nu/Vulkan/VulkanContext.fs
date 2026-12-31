@@ -231,11 +231,22 @@ type Swapchain =
             swapchain.SwapchainWrapperOpt_ <- None
         | None -> ()
 
+/// Describes the last operation on a private transient command buffer.
+type internal TransientResult =
+    | TransientComplete
+    | TransientUnsubmitted
+    | TransientWaitFailed
+    | TransientCompletionUnknown
+    | TransientResetFailed
+
 /// A command queue that internally synchronizes use across multiple threads.
 type [<ReferenceEquality>] ConcurrentCommandQueue =
     private
         { VkQueueLock_ : obj
-          VkQueue_ : VkQueue }
+          VkQueue_ : VkQueue
+          UnconfirmedFences_ : HashSet<uint64>
+          ResetPending_ : HashSet<uint64>
+          DeferredReleases_ : List<unit -> unit> }
 
     /// Perform an arbitrary operation on the internal vulkan queue.
     static member withLock<'a> queue (op : VkQueue -> 'a) : 'a =
@@ -246,45 +257,121 @@ type [<ReferenceEquality>] ConcurrentCommandQueue =
         ConcurrentCommandQueue.withLock queue $ fun vkQueue ->
             DeviceApi.vkQueueWaitIdle vkQueue |> Hl.check
 
-    /// Transiently run and then free the given command buffer. Command pool and finish fence must NOT be shared
-    /// between threads!
-    static member runTransient commandBuffer commandPool finishFence (commandQueue : ConcurrentCommandQueue) =
+    /// Keep resources with uncertain completion alive until the device is idle.
+    static member internal deferRelease release queue =
 
-        // end command buffer
-        DeviceApi.vkEndCommandBuffer commandBuffer |> Hl.check
+        // share the pending releases between upload and render threads
+        lock queue.VkQueueLock_ (fun () -> queue.DeferredReleases_.Add release)
 
-        // lock to get access to vulkan queue then submit commands
-        // NOTE: the lock isn't held while waiting so that other threads can submit to the queue in the meantime.
-        ConcurrentCommandQueue.withLock commandQueue $ fun vkQueue ->
-            let mutable commandBuffer = commandBuffer
-            let mutable info = VkSubmitInfo ()
-            info.commandBufferCount <- 1u
-            info.pCommandBuffers <- &&commandBuffer
-            Hl.insertQueueDebugLabel "Transient Submit" vkQueue
-            DeviceApi.vkQueueSubmit (vkQueue, 1u, &&info, finishFence) |> Hl.check
+    /// Release quarantined resources after the last device wait.
+    static member internal releaseDeferred queue =
 
-        // wait for run to finish
-        // NOTE: on Android on my A17, we have to put vkWaitForFences in a loop because it will return before the
-        // given timeout with a VkResult.Timeout result (which I'm not sure is standard-conformant).
-        let mutable finishFence = finishFence
-        let mutable waiting = true
-        while waiting do
-            let result = DeviceApi.vkWaitForFences (1u, &&finishFence, true, UInt64.MaxValue)
-            if result <> VkResult.Timeout then
-                waiting <- false
-                Hl.check result
-        DeviceApi.vkResetFences (1u, &&finishFence) |> Hl.check
+        // drain only after both owners have stopped submitting
+        for release in queue.DeferredReleases_ do release ()
+        queue.DeferredReleases_.Clear ()
 
-        // free command buffer
+    static member private tryReset (finishFence : VkFence) =
+
+        // reset only after the fence wait or an independent queue drain succeeded
+        let mutable fence = finishFence
+        let reset = DeviceApi.vkResetFences (1u, &&fence)
+        Hl.check reset
+        reset = VkResult.Success
+
+    /// Submit one private command and distinguish completion from fence reuse.
+    static member internal submitTransient commandBuffer commandPool (finishFence : VkFence) commandQueue =
+
+        // end the recording before acquiring the queue lock
         let mutable commandBuffer = commandBuffer
-        DeviceApi.vkFreeCommandBuffers (commandPool, 1u, &&commandBuffer)
+        let ended = DeviceApi.vkEndCommandBuffer commandBuffer
+        Hl.check ended
+
+        // never reset a possibly pending fence or submit with a failed reset
+        let submitted =
+            ended = VkResult.Success &&
+            ConcurrentCommandQueue.withLock commandQueue (fun vkQueue ->
+                if commandQueue.UnconfirmedFences_.Contains finishFence.Handle then
+                    Log.warnOnce "Skipping a transient submission because fence completion is unknown."
+                    false
+                elif commandQueue.ResetPending_.Contains finishFence.Handle &&
+                     not (ConcurrentCommandQueue.tryReset finishFence) then false
+                else
+
+                    // submit with a fresh or successfully reset fence
+                    commandQueue.ResetPending_.Remove finishFence.Handle |> ignore<bool>
+                    let mutable commandBuffer = commandBuffer
+                    let mutable info = VkSubmitInfo ()
+                    info.commandBufferCount <- 1u
+                    info.pCommandBuffers <- &&commandBuffer
+                    Hl.insertQueueDebugLabel "Transient Submit" vkQueue
+                    let result = DeviceApi.vkQueueSubmit (vkQueue, 1u, &&info, finishFence)
+                    Hl.check result
+                    result = VkResult.Success)
+
+        // retry early Android timeouts outside the queue lock
+        let result =
+            if not submitted then TransientUnsubmitted
+            else
+                let mutable fence = finishFence
+                let mutable wait = VkResult.Timeout
+                while wait = VkResult.Timeout do
+                    wait <- DeviceApi.vkWaitForFences (1u, &&fence, true, UInt64.MaxValue)
+                Hl.check wait
+
+                // require independent proof of completion when the wait failed
+                let completed =
+                    wait = VkResult.Success ||
+                    ConcurrentCommandQueue.withLock commandQueue (fun vkQueue ->
+                        let idle = DeviceApi.vkQueueWaitIdle vkQueue
+                        Hl.check idle
+                        if idle <> VkResult.Success then
+                            commandQueue.UnconfirmedFences_.Add finishFence.Handle |> ignore<bool>
+                        idle = VkResult.Success)
+
+                // reject the failed image even when a successful drain restores the fence
+                if not completed then TransientCompletionUnknown
+                elif ConcurrentCommandQueue.tryReset finishFence then
+                    if wait = VkResult.Success then TransientComplete else TransientWaitFailed
+                else
+
+                    // allow another reset attempt before the next submission
+                    lock commandQueue.VkQueueLock_ (fun () ->
+                        commandQueue.ResetPending_.Add finishFence.Handle |> ignore<bool>)
+                    TransientResetFailed
+
+        // let the pool reclaim a command that may still be pending
+        if result <> TransientCompletionUnknown then
+            DeviceApi.vkFreeCommandBuffers (commandPool, 1u, &&commandBuffer)
+        result
+
+    /// Require completed work for a mandatory resource that has no fallback.
+    static member internal requireCompletion result =
+
+        // a successful drain or a failed reset still proves the command completed
+        match result with
+        | TransientComplete | TransientWaitFailed | TransientResetFailed -> ()
+        | TransientUnsubmitted -> Log.fail "A required Vulkan resource could not be initialized."
+        | TransientCompletionUnknown -> Log.fail "A required Vulkan resource may still be in use."
+
+    /// Run a required command with a private command pool and fence.
+    static member runTransient commandBuffer commandPool finishFence commandQueue =
+
+        // prevent the caller from exposing an uninitialized buffer or attachment
+        ConcurrentCommandQueue.submitTransient commandBuffer commandPool finishFence commandQueue
+        |> ConcurrentCommandQueue.requireCompletion
 
     /// Create a ConcurrentCommandQueue.
     static member create name queueFamilyIndex queueIndex =
+
+        // initialize per-queue fence and release tracking
         let mutable vkQueue = Unchecked.defaultof<VkQueue>
         DeviceApi.vkGetDeviceQueue (queueFamilyIndex, queueIndex, &vkQueue)
         Hl.setObjectName VkObjectType.Queue (uint64 vkQueue.Handle) name
-        { VkQueueLock_ = obj (); VkQueue_ = vkQueue }
+        { VkQueueLock_ = obj ()
+          VkQueue_ = vkQueue
+          UnconfirmedFences_ = HashSet ()
+          ResetPending_ = HashSet ()
+          DeferredReleases_ = List () }
 
 /// Exposes the vulkan handles that must be globally accessible within the renderer.
 /// TODO: P1: group fields / properties by role rather than type.
@@ -1126,25 +1213,33 @@ type [<ReferenceEquality>] VulkanContext =
         // failure
         | None -> None
 
-    /// Clean-up a vulkan context.
-    /// NOTE: intended to be invoked from the main thread.
-    static member cleanUp context =
-        DeviceApi.vkDeviceWaitIdle () |> Hl.check
-        Swapchain.destroy context.Swapchain_
-        for swapchainImageSemaphore in context.SwapchainImageSemaphores_ do DeviceApi.vkDestroySemaphore (swapchainImageSemaphore, nullPtr)
-        for renderSemaphore in context.RenderSemaphores_ do DeviceApi.vkDestroySemaphore (renderSemaphore, nullPtr)
-        for renderFence in context.RenderFences_ do DeviceApi.vkDestroyFence (renderFence, nullPtr)
-        DeviceApi.vkDestroyFence (context.TransientFence, nullPtr)
-        DeviceApi.vkDestroyFence (context.TextureFence, nullPtr)
-        DeviceApi.vkDestroyCommandPool (context.RenderCommandPool_, nullPtr)
-        DeviceApi.vkDestroyCommandPool (context.TransientCommandPool, nullPtr)
-        DeviceApi.vkDestroyCommandPool (context.TextureCommandPool_, nullPtr)
-        for renderTimestampPool in context.RenderTimestampPools_ do DeviceApi.vkDestroyQueryPool (renderTimestampPool, nullPtr)
-        Vma.vmaDestroyAllocator context.VmaAllocator
-        DeviceApi.vkDestroyDevice (nullPtr)
-        Hl.destroySurface ()
-        match context.DebugMessengerOpt_ with Some debugMessenger -> InstanceApi.vkDestroyDebugUtilsMessengerEXT (debugMessenger, nullPtr) | None -> ()
-        InstanceApi.vkDestroyInstance nullPtr
+    /// Clean up a Vulkan context on the main thread.
+    static member cleanUp (context : VulkanContext) =
+
+        // finish all uploads before releasing their images and staging buffers
+        let idle = DeviceApi.vkDeviceWaitIdle ()
+        Hl.check idle
+        if idle = VkResult.Success || idle = VkResult.ErrorDeviceLost then
+            ConcurrentCommandQueue.releaseDeferred context.RenderQueue
+            ConcurrentCommandQueue.releaseDeferred context.TextureQueue
+
+            // release device resources before destroying the allocator
+            Swapchain.destroy context.Swapchain_
+            for swapchainImageSemaphore in context.SwapchainImageSemaphores_ do DeviceApi.vkDestroySemaphore (swapchainImageSemaphore, nullPtr)
+            for renderSemaphore in context.RenderSemaphores_ do DeviceApi.vkDestroySemaphore (renderSemaphore, nullPtr)
+            for renderFence in context.RenderFences_ do DeviceApi.vkDestroyFence (renderFence, nullPtr)
+            DeviceApi.vkDestroyFence (context.TransientFence, nullPtr)
+            DeviceApi.vkDestroyFence (context.TextureFence, nullPtr)
+            DeviceApi.vkDestroyCommandPool (context.RenderCommandPool_, nullPtr)
+            DeviceApi.vkDestroyCommandPool (context.TransientCommandPool, nullPtr)
+            DeviceApi.vkDestroyCommandPool (context.TextureCommandPool_, nullPtr)
+            for renderTimestampPool in context.RenderTimestampPools_ do DeviceApi.vkDestroyQueryPool (renderTimestampPool, nullPtr)
+            Vma.vmaDestroyAllocator context.VmaAllocator
+            DeviceApi.vkDestroyDevice (nullPtr)
+            Hl.destroySurface ()
+            match context.DebugMessengerOpt_ with Some debugMessenger -> InstanceApi.vkDestroyDebugUtilsMessengerEXT (debugMessenger, nullPtr) | None -> ()
+            InstanceApi.vkDestroyInstance nullPtr
+        else Log.warn "Skipping Vulkan teardown because device completion remains unknown."
 
 /// A container for resources to be destroyed once no frame in flight may still be using them.
 type 'r ResourceDumpster =

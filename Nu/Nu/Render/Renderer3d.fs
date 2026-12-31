@@ -3020,23 +3020,26 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         // ensure the user can create the image
         if canCreateUserDefinedImage then
 
-            // create mipmapped texture
+            // register only an image with a complete mip chain
             let metadata = TextureMetadata.make resolution.X resolution.Y
-            let textureInternal = TextureInternal.createFromData (string assetTag) true Uncompressed (TextureDataDotNet (metadata, pixels)) RenderThread renderer.VulkanContext
-            let texture = EagerTexture textureInternal
+            let data = TextureDataDotNet (metadata, pixels)
+            match TextureInternal.tryCreateFromData (string assetTag) true Uncompressed data RenderThread renderer.VulkanContext with
+            | None -> Log.warn ("Could not upload user-defined image '" + scstring assetTag + "'.")
+            | Some image ->
 
-            // assign texture as appropriate render package asset
-            let asset = Asset.make assetTag "" [] (Set.singleton Constants.Associations.Render3d)
-            match renderer.RenderPackages.TryGetValue assetTag.PackageName with
-            | (true, package) -> package.Assets[assetTag.AssetName] <- (DateTimeOffset.MinValue.DateTime, asset, TextureAsset texture)
-            | (false, _) ->
-                let assetClient =
-                    AssetClient
-                        (TextureClient (Some renderer.LazyTextureQueues),
-                         CubeMapClient (),
-                         PhysicallyBasedSceneClient ())
-                let package = { Assets = Dictionary.singleton StringComparer.Ordinal assetTag.AssetName (DateTimeOffset.MinValue.DateTime, asset, TextureAsset texture); PackageState = assetClient }
-                renderer.RenderPackages[assetTag.PackageName] <- package
+                // publish the completed image to its render package
+                let texture = EagerTexture image
+                let asset = Asset.make assetTag "" [] (Set.singleton Constants.Associations.Render3d)
+                match renderer.RenderPackages.TryGetValue assetTag.PackageName with
+                | (true, package) -> package.Assets[assetTag.AssetName] <- (DateTimeOffset.MinValue.DateTime, asset, TextureAsset texture)
+                | (false, _) ->
+                    let assetClient =
+                        AssetClient
+                            (TextureClient (Some renderer.LazyTextureQueues),
+                             CubeMapClient (),
+                             PhysicallyBasedSceneClient ())
+                    let package = { Assets = Dictionary.singleton StringComparer.Ordinal assetTag.AssetName (DateTimeOffset.MinValue.DateTime, asset, TextureAsset texture); PackageState = assetClient }
+                    renderer.RenderPackages[assetTag.PackageName] <- package
 
         // attempted to replace a loaded asset
         else Log.info ("Cannot replace a loaded asset '" + scstring assetTag + "' with a user-created image.")

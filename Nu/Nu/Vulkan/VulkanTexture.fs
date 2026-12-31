@@ -809,18 +809,46 @@ type [<CustomEquality; NoComparison>] TextureInternal =
             "Empty Texture" MipmapNone AttachmentNone Texture2d VkImageUsageFlags.None
             Uncompressed.ImageFormat Uncompressed.PixelFormat (TextureMetadata.make 32 32) context
 
-    /// Create an internal texture representation from existing texture data.
-    /// NOTE: this function will destroy textureData.
-    static member createFromData name mipmaps (compression : TextureCompression) textureData thread context =
+    /// Publish only a complete chain and retire failed transfers according to their ownership.
+    static member internal tryFinishUpload result thread texture context =
 
-        // upload data to vulkan as appropriate
+        // keep the whole image and its last staging buffer alive if both waits failed
+        match result with
+        | TransientComplete -> Some texture
+        | TransientCompletionUnknown ->
+            let (queue, _, _) = TextureLoadThread.getResources thread context
+            ConcurrentCommandQueue.deferRelease (fun () -> TextureInternal.destroy texture context) queue
+            None
+        | TransientUnsubmitted | TransientWaitFailed | TransientResetFailed ->
+            TextureInternal.destroy texture context
+            None
+
+    /// Consume texture data and return an image only after every transfer succeeds.
+    static member tryCreateFromData name mipmaps (compression : TextureCompression) textureData thread context =
+
+        // share the base and automatic mip path for managed and native pixels
+        let tryUploadPixels metadata pixels =
+
+            // generate levels only after a successful base upload
+            let mipmapMode = if mipmaps then MipmapAuto else MipmapNone
+            let texture =
+                TextureInternal.create name mipmapMode AttachmentNone Texture2d VkImageUsageFlags.None
+                    compression.ImageFormat compression.PixelFormat metadata context
+            let result = TextureInternal.submitUpload metadata 0 0 pixels thread texture context
+            let result =
+                if result = TransientComplete && mipmaps then
+                    TextureInternal.submitMipmaps metadata 0 thread texture context
+                else result
+            TextureInternal.tryFinishUpload result thread texture context
+
+        // keep the source alive while recording its transfer
         match textureData with
         | TextureDataDotNet (metadata, bytes) ->
-            let mipmapMode = if mipmaps then MipmapAuto else MipmapNone
-            let textureInternal = TextureInternal.create name mipmapMode AttachmentNone Texture2d VkImageUsageFlags.None compression.ImageFormat compression.PixelFormat metadata context
-            TextureInternal.uploadMemory metadata 0 0 bytes thread textureInternal context
-            if mipmaps then TextureInternal.generateMipmaps metadata 0 thread textureInternal context
-            textureInternal
+            use pin = new ArrayPin<_> (bytes)
+            tryUploadPixels metadata pin.NativeInt
+        | TextureDataNative (metadata, bytesPtr, disposer) ->
+            use _ = disposer
+            tryUploadPixels metadata bytesPtr
         | TextureDataMipmap (metadata, blockCompressed, bytes, mipmapBytesArray) ->
 
             // handle all compression scenarios
@@ -845,41 +873,39 @@ type [<CustomEquality; NoComparison>] TextureInternal =
                     MipmapAuto
                 else MipmapNone
 
-            // create texture and upload original image
-            let pixelFormat = if textureType.IsTexture3d then Rgba else compression.PixelFormat // 3d data comes in as rgba
-            let textureInternal = TextureInternal.create name mipmapMode AttachmentNone textureType VkImageUsageFlags.None compression.ImageFormat pixelFormat metadata context
-            TextureInternal.uploadMemory metadata 0 0 bytes thread textureInternal context
+            // transfer the base before attempting the rest of the chain
+            let pixelFormat = if textureType.IsTexture3d then Rgba else compression.PixelFormat
+            let texture =
+                TextureInternal.create name mipmapMode AttachmentNone textureType VkImageUsageFlags.None
+                    compression.ImageFormat pixelFormat metadata context
+            let mutable result = TextureInternal.submitMemory metadata 0 0 bytes thread texture context
 
-            // populate mipmaps as determined, each halving the depth of a 3d texture
+            // stop at the first failed level including a failed fence reset
             match mipmapMode with
-            | MipmapNone -> ()
-            | MipmapManual mipLevels ->
-                let mutable mipmapIndex = 0
-                while mipmapIndex < mipLevels - 1 do
-                    let (mipmapResolution, mipmapBytes) = mipmapBytesArray[mipmapIndex]
-                    let mipmapDepth = max 1 (metadata.TextureDepth >>> inc mipmapIndex)
-                    let metadata = TextureMetadata.make3d mipmapResolution.X mipmapResolution.Y mipmapDepth
-                    TextureInternal.uploadMemory metadata (inc mipmapIndex) 0 mipmapBytes thread textureInternal context
-                    mipmapIndex <- inc mipmapIndex
-            | MipmapAuto -> TextureInternal.generateMipmaps metadata 0 thread textureInternal context
-        
-            // fin
-            textureInternal
+            | MipmapManual levels ->
+                let mutable level = 1
+                while result = TransientComplete && level < levels do
+                    let (size, pixels) = mipmapBytesArray[dec level]
+                    let depth = max 1 (metadata.TextureDepth >>> level)
+                    let size = TextureMetadata.make3d size.X size.Y depth
+                    result <- TextureInternal.submitMemory size level 0 pixels thread texture context
+                    level <- inc level
+            | MipmapAuto when result = TransientComplete ->
+                result <- TextureInternal.submitMipmaps metadata 0 thread texture context
+            | MipmapAuto | MipmapNone -> ()
 
-        | TextureDataNative (metadata, bytesPtr, disposer) ->
-            use _ = disposer
-            let mipmapMode = if mipmaps then MipmapAuto else MipmapNone
-            let textureInternal = TextureInternal.create name mipmapMode AttachmentNone Texture2d VkImageUsageFlags.None compression.ImageFormat compression.PixelFormat metadata context
-            TextureInternal.upload metadata 0 0 bytesPtr thread textureInternal context
-            if mipmaps then TextureInternal.generateMipmaps metadata 0 thread textureInternal context
-            textureInternal
+            // never expose a partial chain
+            TextureInternal.tryFinishUpload result thread texture context
 
-    /// Attempt to create an internal texture representation from a file.
-    static member tryCreate minimal mipmaps (compression : TextureCompression) filePath thread context =
+    /// Attempt to load and upload an image from a file.
+    static member tryCreate minimal mipmaps compression filePath thread context =
+
+        // keep a valid preview on load or transfer failure
         match TextureData.tryCreate minimal filePath with
-        | Some textureData ->
-            let texture = TextureInternal.createFromData filePath mipmaps compression textureData thread context
-            Right texture
+        | Some data ->
+            match TextureInternal.tryCreateFromData filePath mipmaps compression data thread context with
+            | Some texture -> Right texture
+            | None -> Left ("Could not upload texture '" + filePath + "'.")
         | None -> Left ("Missing file or unloadable texture data '" + filePath + "'.")
 
     /// Destroy TextureInternal.
@@ -909,21 +935,29 @@ type [<CustomEquality; NoComparison>] TextureInternal =
             else Hl.recordCopyBufferToImage commandBuffer metadata.TextureWidth metadata.TextureHeight mipLevel layer 0UL stagingBuffer.VkBuffer textureInternal.Image
         | AttachmentColor _ | AttachmentDepth _ -> Log.warn "Upload not supported for attachment texture."
 
-    /// Upload pixel data to TextureInternal. Can only be done once.
-    static member upload metadata mipLevel layer pixels thread (textureInternal : TextureInternal) (context : VulkanContext) =
+    /// Transfer pixels and keep staging only while the device might still read it.
+    static member internal submitUpload metadata mipLevel layer pixels thread (texture : TextureInternal) context =
 
-        // upload pixel data
+        // submit the copy on the calling thread's private fence
         let (queue, pool, fence) = TextureLoadThread.getResources thread context
-        let commandBuffer = Hl.createTransientCommandBuffer "Texture Upload" pool
-        TextureInternal.uploadAsync commandBuffer metadata mipLevel layer pixels textureInternal context
-        ConcurrentCommandQueue.runTransient commandBuffer pool fence queue
+        let command = Hl.createTransientCommandBuffer "Texture Upload" pool
+        TextureInternal.uploadAsync command metadata mipLevel layer pixels texture context
+        let result = ConcurrentCommandQueue.submitTransient command pool fence queue
 
-        // destroy staging buffer (only) when it was created by async function in synchronous context to prevent
-        // massive waste of vram
-        if textureInternal.AttachmentMode_.IsAttachmentNone then
-            let lastIndex = dec textureInternal.TextureWrapper_.StagingBuffers.Count
-            VulkanBuffer.destroy textureInternal.TextureWrapper_.StagingBuffers[lastIndex] context
-            textureInternal.TextureWrapper_.StagingBuffers.RemoveAt lastIndex
+        // release unsubmitted staging and completed staging even if the fence reset failed
+        if result <> TransientCompletionUnknown && texture.AttachmentMode_.IsAttachmentNone then
+            let buffers = texture.TextureWrapper_.StagingBuffers
+            let last = dec buffers.Count
+            VulkanBuffer.destroy buffers[last] context
+            buffers.RemoveAt last
+        result
+
+    /// Upload pixels to an existing image.
+    static member upload metadata mipLevel layer pixels thread texture context =
+
+        // require completed work before exposing a caller-owned image
+        TextureInternal.submitUpload metadata mipLevel layer pixels thread texture context
+        |> ConcurrentCommandQueue.requireCompletion
 
     /// Record commands to upload array of pixel data to TextureInternal. Can only be done once.
     static member uploadArrayAsync commandBuffer metadata mipLevel layer (array : 'a array) textureInternal context =
@@ -940,19 +974,35 @@ type [<CustomEquality; NoComparison>] TextureInternal =
         use memoryPin = new ArrayPin<_> (memory)
         TextureInternal.uploadAsync commandBuffer metadata mipLevel layer memoryPin.NativeInt textureInternal context
 
-    /// Upload memory of pixel data to TextureInternal. Can only be done once.
-    static member uploadMemory metadata mipLevel layer (memory : byte Memory) thread textureInternal context =
-        use memoryPin = new ArrayPin<_> (memory)
-        TextureInternal.upload metadata mipLevel layer memoryPin.NativeInt thread textureInternal context
+    static member internal submitMemory metadata mipLevel layer (memory : byte Memory) thread texture context =
 
-    /// Generate mipmaps in TextureInternal. Can be done only once, after upload to (only) mip level 0.
-    static member generateMipmaps metadata layer thread (textureInternal : TextureInternal) (context : VulkanContext) =
-        if textureInternal.MipLevels > 1 then
+        // pin the source only for the staging transfer
+        use pin = new ArrayPin<_> (memory)
+        TextureInternal.submitUpload metadata mipLevel layer pin.NativeInt thread texture context
+
+    /// Upload memory to an existing image.
+    static member uploadMemory metadata mipLevel layer memory thread texture context =
+
+        // require completed work before exposing a caller-owned image
+        TextureInternal.submitMemory metadata mipLevel layer memory thread texture context
+        |> ConcurrentCommandQueue.requireCompletion
+
+    static member private submitMipmaps metadata layer thread (texture : TextureInternal) context =
+
+        // a single-level image already contains its entire chain
+        if texture.MipLevels > 1 then
             let (queue, pool, fence) = TextureLoadThread.getResources thread context
-            let commandBuffer = Hl.createTransientCommandBuffer "Mipmap Generation" pool
-            Hl.recordGenerateMipmaps commandBuffer metadata.TextureWidth metadata.TextureHeight textureInternal.MipLevels layer textureInternal.Image
-            ConcurrentCommandQueue.runTransient commandBuffer pool fence queue
-        else Log.warn "Mipmap generation attempted on texture with only one mip level."
+            let command = Hl.createTransientCommandBuffer "Mipmap Generation" pool
+            Hl.recordGenerateMipmaps command metadata.TextureWidth metadata.TextureHeight texture.MipLevels layer texture.Image
+            ConcurrentCommandQueue.submitTransient command pool fence queue
+        else TransientComplete
+
+    /// Generate mipmaps after uploading level zero.
+    static member generateMipmaps metadata layer thread texture context =
+
+        // require completed work before exposing a caller-owned image
+        TextureInternal.submitMipmaps metadata layer thread texture context
+        |> ConcurrentCommandQueue.requireCompletion
 
     /// Represents the empty texture used in Vulkan.
     static member empty =
@@ -1147,14 +1197,19 @@ type TextureClient (lazyTextureQueuesOpt : ConcurrentDictionary<_, _> option) =
     /// Attempt to create a filtered memoized texture embedded in the model of the given file path, where the texture
     /// file path is the model's reference to it, as *0 for its first one.
     member this.TryCreateTextureEmbedded (modelFilePath : string) (textureFilePath : string) (tryCreateTextureData : unit -> TextureData option) thread context =
+
+        // reuse a complete image or memoize only a successful embedded upload
         let key = modelFilePath + textureFilePath
         match textures.TryGetValue key with
         | (false, _) ->
             match tryCreateTextureData () with
             | Some textureData ->
-                let texture = EagerTexture (TextureInternal.createFromData key true Uncompressed textureData thread context)
-                textures.Add (key, texture)
-                Right texture
+                match TextureInternal.tryCreateFromData key true Uncompressed textureData thread context with
+                | Some image ->
+                    let texture = EagerTexture image
+                    textures.Add (key, texture)
+                    Right texture
+                | None -> Left ("Could not upload embedded texture '" + key + "'.")
             | None -> Left ("Unloadable texture '" + textureFilePath + "' embedded in '" + modelFilePath + "'.")
         | (true, texture) -> Right texture
 
