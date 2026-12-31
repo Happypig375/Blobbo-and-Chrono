@@ -1595,9 +1595,9 @@ void main()
 
         // compute how much light the surface reflects specularly, with that which bounces between microfacets more than
         // once added back (Fdez-Aguera 2019)
-        vec3 f = fresnelSchlickRoughness(nDotV, f0, roughness);
+        // the lookup table already integrates the angle-dependent Fresnel term
         vec2 environmentBrdf = texture(sampler2D(brdfTexture, filteredSampler), vec2(nDotV, roughness)).rg;
-        vec3 scatterSingle = f * environmentBrdf.x + environmentBrdf.y;
+        vec3 scatterSingle = f0 * environmentBrdf.x + environmentBrdf.y;
         float scatterRemaining = 1.0 - (environmentBrdf.x + environmentBrdf.y);
         vec3 fAverage = f0 + (1.0 - f0) / 21.0;
         vec3 scatterMultiple = scatterRemaining * scatterSingle * fAverage / (1.0 - scatterRemaining * fAverage);
