@@ -234,7 +234,8 @@ float sampleCloudDensity(vec2 horizontal, float altitude, float coverage, float 
     // flat bases and rounded tops, and Worley noise eroding the edges, wispy at the bases and billowing above
     float layer = (altitude - atmosphere.cloudBottom) / (atmosphere.cloudTop - atmosphere.cloudBottom);
     if (layer <= 0.0 || layer >= 1.0) return 0.0;
-    float profile = smoothstep(0.0, 0.07, layer) * smoothstep(1.0, 0.35, layer);
+    float topFade = 1.0 - smoothstep(0.35, 1.0, layer);
+    float profile = smoothstep(0.0, 0.07, layer) * topFade;
     vec2 drifted = horizontal + atmosphere.cloudOffset.xz;
     vec3 position = vec3(drifted.x, altitude + atmosphere.cloudOffset.y, drifted.y) / atmosphere.cloudScale;
     vec4 noise = sampleCloudNoise(position, lod);
