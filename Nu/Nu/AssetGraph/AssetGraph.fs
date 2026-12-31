@@ -238,9 +238,14 @@ module AssetGraph =
                 | NormalCompression ->
                     match blockCompression with
                     | BcCompression ->
+                        // preserve linear normal components
                         use image = new MagickImage (intermediateFilePath)
-                        image.ColorSpace <- ColorSpace.sRGB
+                        match image.ColorSpace with
+                        | ColorSpace.RGB | ColorSpace.LinearGray -> ()
+                        | _ -> image.ColorSpace <- ColorSpace.sRGB
                         image.Format <- MagickFormat.Rgba
+
+                        // encode both components as bc5
                         use stream = File.Create refinementFilePath
                         let encoder = BcEncoder ()
                         encoder.OutputOptions.Quality <- CompressionQuality.BestQuality
