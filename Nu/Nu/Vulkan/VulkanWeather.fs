@@ -109,10 +109,14 @@ module Weather =
 
     /// Create the pipeline that renders rain and snow.
     let createPrecipitationPipeline colorAttachmentFormat depthAttachmentFormat context : PrecipitationPipeline =
+
+        // allocate the per-draw uniforms
         let eyeUniform = VulkanBuffer.create "Precipitation Eye Uniform" Uniform sizeof<Eye3dStruct> context
         let precipitationUniform = VulkanBuffer.create "Precipitation Uniform" Uniform sizeof<PrecipitationStruct> context
         let lightsUniform = VulkanBuffer.create "Precipitation Lights Uniform" Uniform (Constants.Render.LightsMaxDeferred * sizeof<Light3dStruct>) context
         let shadowMatricesUniform = VulkanBuffer.create "Precipitation Shadow Matrices Uniform" Uniform (Constants.Render.ShadowMatricesMax * sizeof<Matrix4x4>) context
+
+        // sample shelter at snow centers and along rain streaks
         let pipeline =
             Pipeline.create
                 Constants.Paths.PrecipitationShaderFilePath
@@ -123,15 +127,17 @@ module Weather =
                 [|Pipeline.descriptorSet<int>
                     [|Pipeline.descriptor 0 UniformBuffer VertexStage 1 // eye
                       Pipeline.descriptor 1 UniformBuffer VertexAndFragmentStage 1 // precipitation
-                      Pipeline.descriptor 2 SampledImage VertexStage 1 // obstructionTexture
+                      Pipeline.descriptor 2 SampledImage VertexAndFragmentStage 1 // obstructionTexture
                       Pipeline.descriptor 3 UniformBuffer VertexStage 1 // lights
                       Pipeline.descriptor 4 UniformBuffer VertexStage 1 // shadowMatrices
                       Pipeline.descriptor 5 SampledImage VertexStage 1 // shadowTextures
                       Pipeline.descriptor 6 SampledImage VertexStage 1|] // shadowMaps
                   Pipeline.descriptorSet<Unit>
-                    [|Pipeline.descriptor 0 Sampler VertexStage 1|]|] // unfilteredSampler
+                    [|Pipeline.descriptor 0 Sampler VertexAndFragmentStage 1|]|] // unfilteredSampler
                 [||] [|colorAttachmentFormat|] (Some depthAttachmentFormat)
                 [|eyeUniform; precipitationUniform; lightsUniform; shadowMatricesUniform|]
+
+        // retain the uniform buffers with the pipeline
         { Eye3dUniform = eyeUniform
           PrecipitationUniform = precipitationUniform
           Light3dsUniform = lightsUniform

@@ -4,9 +4,9 @@
 // particle derived from its instance index alone so that no particle state persists between frames. Particles move
 // by how far the wind has carried them and how far they've fallen, each tracked rather than computed from time so that
 // they move smoothly while the wind changes, and each wrapped over a whole number of volumes. Rain streaks
-// stretch along their velocity as a camera's exposure would blur them while snowflakes face the eye and sway. Particles
-// that the obstruction map shows to be sheltered from the sky are collapsed so that nothing falls beneath a roof, and
-// particles fade out as they rise through the clouds they fall from so that nothing falls above them. Each particle
+// stretch along their velocity as a camera's exposure would blur them while snowflakes face the eye and sway. Snow
+// tests shelter at its center. Rain tests shelter in the fragment shader along the expanded streak. Both fade out
+// as they rise through the clouds they fall from so that nothing falls above them. Each particle
 // is lit once at its center, by the sun, moon, and lightning evenly and by the point and spot lights around it
 // through a Henyey-Greenstein phase so that rain glints as it passes before a light, but not where a shadowing light's
 // shadow shows something to stand between them.
@@ -108,6 +108,7 @@ layout(location = 1) in vec2 texCoords;
 layout(location = 0) out vec2 corner;
 layout(location = 1) flat out float fade;
 layout(location = 2) flat out vec3 light;
+layout(location = 3) out vec4 rainClip;
 
 vec3 hash3(uint seed)
 {
@@ -206,12 +207,14 @@ void main()
     vec3 center = focus + offset;
     vec3 fromEye = center - eye.center;
 
-    // fade particles at the volume's edges, too near the eye, and where sheltered from the sky
+    // fade particles at the volume's edges, too near the eye, in clouds and underwater
     float distance = length(fromEye);
     fade = smoothstep(volume * 0.5, volume * 0.35, length(offset)) * smoothstep(0.0, NEAR_FADE, distance);
     fade *= 1.0 - smoothstep(precipitation.ceilingBegin, precipitation.ceilingEnd, center.y); // forms within the clouds
     if (center.y < precipitation.waterLevel) fade = 0.0; // hidden beneath the water
-    if (precipitation.obstructionEnabled != 0)
+
+    // keep the center test for snow alone
+    if (!rain && precipitation.obstructionEnabled != 0)
     {
         vec4 obstructionClip = precipitation.obstructionMatrix * vec4(center, 1.0);
         vec3 obstructionNdc = obstructionClip.xyz / obstructionClip.w;
@@ -228,6 +231,7 @@ void main()
     // collapse faded particles outside the clip volume
     corner = texCoords * 2.0 - 1.0;
     light = vec3(0.0);
+    rainClip = vec4(0.0);
     if (fade <= 0.0)
     {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -258,5 +262,11 @@ void main()
         vec3 up = (eye.viewInverse * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
         vertex = center + (right * corner.x + up * corner.y) * (precipitation.snowSize * mix(0.6, 1.4, seed2.y) * 0.5);
     }
+
+    // interpolate the expanded streak in the obstruction map's clip space
+    if (rain && precipitation.obstructionEnabled != 0)
+        rainClip = precipitation.obstructionMatrix * vec4(vertex, 1.0);
+
+    // project the particle into the eye
     gl_Position = eye.viewProjection * vec4(vertex, 1.0);
 }
