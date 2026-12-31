@@ -192,8 +192,13 @@ module Weather =
         let projectionInverse = projection.Inverted
         let viewProjection = view * projection
 
-        // only draw when there's something to draw and the required vkPipeline exists
-        let rainCount = int (single RainCountMax * Math.Clamp (rain, 0.0f, 1.0f))
+        // skip invalid streaks before the vertex shader divides by their width
+        let rainCount =
+            if Single.IsFinite rainWidth && rainWidth > 0.0f
+            then int (single RainCountMax * Math.Clamp (rain, 0.0f, 1.0f))
+            else 0
+
+        // draw snow independently of the rain width
         let snowCount = int (single SnowCountMax * Math.Clamp (snow, 0.0f, 1.0f))
         match Pipeline.tryGetVkPipeline VulkanTransmissive CullNone pipeline.Pipeline with
         | Some vkPipeline when rainCount > 0 || snowCount > 0 ->
