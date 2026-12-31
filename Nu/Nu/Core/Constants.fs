@@ -54,6 +54,9 @@ module Assimp =
 [<RequireQualifiedAccess>]
 module Vulkan =
 
+    let [<Literal>] internal GraphicsQueueCountMax = 2u
+    let [<Literal>] internal QueuePriority = 1.0f
+
     let [<Uniform>] FramesInFlight = match ConfigurationManager.AppSettings["FramesInFlight"] with null -> 2 | value -> max 1 (scvalue value)
     let [<Uniform>] MoltenVk = OperatingSystem.IsIOS () || match ConfigurationManager.AppSettings["MoltenVk"] with null -> true | value -> scvalue value // NOTE: setting this to false uses KosmicKrisp on macOS, but FPS of Metrics project drops from 50 to 2.
     let [<Literal>] RenderCommandBufferCountDefault = 32

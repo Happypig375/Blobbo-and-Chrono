@@ -588,20 +588,26 @@ type [<ReferenceEquality>] VulkanContext =
         vulkan13.dynamicRendering <- true
         if Constants.Vulkan.MoltenVk && portabilitySubsetAvailable then vulkan13.pNext <- asVoidPtr &portabilityFeatures
 
-        // queue create infos
-        let mutable queuePriority = 1.0f
+        // pin one priority for each requested graphics queue until device creation returns
+        let queueCount = min Constants.Vulkan.GraphicsQueueCountMax physicalDevice.GraphicsQueueCount
+        let priorities = Array.create (int queueCount) Constants.Vulkan.QueuePriority
+        use prioritiesPin = new ArrayPin<_> (priorities)
         let queueCreateInfosList = List ()
         let mutable qInfo = VkDeviceQueueCreateInfo ()
         qInfo.queueFamilyIndex <- physicalDevice.GraphicsQueueFamily
-        qInfo.queueCount <- min 2u physicalDevice.GraphicsQueueCount
-        qInfo.pQueuePriorities <- &&queuePriority
+        qInfo.queueCount <- queueCount
+        qInfo.pQueuePriorities <- prioritiesPin.Pointer
         queueCreateInfosList.Add qInfo
+
+        // use the first priority for a separate presentation family
         if physicalDevice.GraphicsQueueFamily <> physicalDevice.PresentQueueFamily then
             let mutable qInfo = VkDeviceQueueCreateInfo ()
             qInfo.queueFamilyIndex <- physicalDevice.PresentQueueFamily
             qInfo.queueCount <- 1u
-            qInfo.pQueuePriorities <- &&queuePriority
+            qInfo.pQueuePriorities <- prioritiesPin.Pointer
             queueCreateInfosList.Add qInfo
+
+        // keep both family requests alive for the device call
         let queueCreateInfos = queueCreateInfosList.ToArray ()
         use queueCreateInfosPin = new ArrayPin<_> (queueCreateInfos)
 
