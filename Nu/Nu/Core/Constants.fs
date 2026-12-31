@@ -190,6 +190,10 @@ module Engine =
 [<RequireQualifiedAccess>]
 module Render =
 
+    let [<Literal>] internal GltfRoughnessChannel = 1
+    let [<Literal>] internal GltfMetallicChannel = 2
+    let [<Literal>] internal GltfOcclusionChannel = 4
+
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Primer on Lighting Terminology in Nu -
     //

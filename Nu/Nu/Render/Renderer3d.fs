@@ -3082,6 +3082,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 // make material
                 let material =
                     { AlbedoTexture = albedoTexture
+                      GltfChannels = 0
                       RoughnessTexture = match VulkanRenderer3d.tryGetRenderAsset surfaceDescriptor.RoughnessImage renderer with ValueSome (TextureAsset texture) -> texture | _ -> renderer.PhysicallyBasedMaterial.RoughnessTexture
                       MetallicTexture = match VulkanRenderer3d.tryGetRenderAsset surfaceDescriptor.MetallicImage renderer with ValueSome (TextureAsset texture) -> texture | _ -> renderer.PhysicallyBasedMaterial.MetallicTexture
                       AmbientOcclusionTexture = match VulkanRenderer3d.tryGetRenderAsset surfaceDescriptor.AmbientOcclusionImage renderer with ValueSome (TextureAsset texture) -> texture | _ -> renderer.PhysicallyBasedMaterial.AmbientOcclusionTexture
@@ -3539,6 +3540,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             | _ -> renderer.PhysicallyBasedMaterial.UserDefinedImage2Texture
         let material : PhysicallyBasedMaterial =
             { AlbedoTexture = albedoTexture
+              GltfChannels = 0
               RoughnessTexture = roughnessTexture
               MetallicTexture = metallicTexture
               AmbientOcclusionTexture = ambientOcclusionTexture
@@ -3715,8 +3717,17 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             match material.PipelineNameOpt with
             | ValueSome pipelineName -> pipelineName
             | ValueNone -> Constants.Render.PipelineNameDefault
+
+        // retain glTF channels only for textures inherited from the model
+        let inherited =
+            (if refEq roughnessTexture surfaceMaterial.RoughnessTexture then Constants.Render.GltfRoughnessChannel else 0) |||
+            (if refEq metallicTexture surfaceMaterial.MetallicTexture then Constants.Render.GltfMetallicChannel else 0) |||
+            (if refEq ambientOcclusionTexture surfaceMaterial.AmbientOcclusionTexture then Constants.Render.GltfOcclusionChannel else 0)
+
+        // assemble the effective material
         let surfaceMaterial : PhysicallyBasedMaterial =
             { AlbedoTexture = albedoTexture
+              GltfChannels = surfaceMaterial.GltfChannels &&& inherited
               RoughnessTexture = roughnessTexture
               MetallicTexture = metallicTexture
               AmbientOcclusionTexture = ambientOcclusionTexture
@@ -5546,7 +5557,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 24 + 2] <- ambientOcclusion
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 24 + 3] <- emission
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 28] <- if ignoreLightMaps then 1.0f else 0.0f
-            renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 29] <- 0.0f // free
+            renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 29] <- single surface.SurfaceMaterial.GltfChannels
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 30] <- if static_ then 1.0f else 0.0f
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 31] <- 0.0f // free
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 32] <- finenessOffset
@@ -5732,7 +5743,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 24 + 2] <- ambientOcclusion
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 24 + 3] <- emission
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 28] <- if ignoreLightMaps then 1.0f else 0.0f
-            renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 29] <- 0.0f // free
+            renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 29] <- single surface.SurfaceMaterial.GltfChannels
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 30] <- if item.Static then 1.0f else 0.0f
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 31] <- 0.0f // free
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 32] <- finenessOffset
@@ -5945,7 +5956,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 24 + 2] <- ambientOcclusion
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 24 + 3] <- emission
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 28] <- if ignoreLightMaps then 1.0f else 0.0f
-            renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 29] <- 0.0f // free
+            renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 29] <- single surface.SurfaceMaterial.GltfChannels
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 30] <- anisotropy
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 31] <- opaqueDistance
             renderer.InstanceFields[i * Constants.Render.InstanceFieldCount + 32] <- subsurfaceCutoff
@@ -9589,6 +9600,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 | Right textureInternal -> EagerTexture textureInternal
                 | Left error -> failwith ("Could not load user-defined image 2 texture due to: " + error)
             { AlbedoTexture = albedoTexture
+              GltfChannels = 0
               RoughnessTexture = roughnessTexture
               MetallicTexture = metallicTexture
               AmbientOcclusionTexture = ambientOcclusionTexture

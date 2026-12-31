@@ -423,6 +423,8 @@ type PhysicallyBasedEyeAttachments3d =
 /// Describes a physically-based material for 3d surfaces.
 type [<CustomEquality; NoComparison>] PhysicallyBasedMaterial =
     { AlbedoTexture : Texture
+      /// Bits 1, 2 and 4 select glTF channels for roughness, metalness and occlusion respectively.
+      GltfChannels : int
       RoughnessTexture : Texture
       MetallicTexture : Texture
       AmbientOcclusionTexture : Texture
@@ -448,6 +450,7 @@ type [<CustomEquality; NoComparison>] PhysicallyBasedMaterial =
     /// The empty material.
     static member empty =
         { AlbedoTexture = Texture.EmptyTexture
+          GltfChannels = 0
           RoughnessTexture = Texture.EmptyTexture
           MetallicTexture = Texture.EmptyTexture
           AmbientOcclusionTexture = Texture.EmptyTexture
@@ -493,11 +496,13 @@ type [<CustomEquality; NoComparison>] PhysicallyBasedMaterial =
         (hash material.DepthWrite <<<                   18) ^^^
         (hash material.Blend <<<                        19) ^^^
         (hash material.PipelineName <<<                 20) ^^^
-        (hash material.Names <<<                        21)
+        (hash material.Names <<<                        21) ^^^
+        (hash material.GltfChannels <<<                 22)
 
     /// Determing equality.
     static member equals left right =
         refEq left right || // OPTIMIZATION: first check ref equality.
+        left.GltfChannels = right.GltfChannels &&
         left.AlbedoTexture = right.AlbedoTexture &&
         left.RoughnessTexture = right.RoughnessTexture &&
         left.MetallicTexture = right.MetallicTexture &&
@@ -1767,16 +1772,44 @@ module PhysicallyBased =
         let userDefinedImage1TextureFilePath' = if hasBaseColor then substitutionPrefix + albedoTextureFileName.Replace ("BaseColor", "UserDefinedImage1")  elif hasDiffuse then substitutionPrefix + albedoTextureFileName.Replace ("Diffuse", "UserDefinedImage1")    elif hasAlbedo  then substitutionPrefix + albedoTextureFileName.Replace ("Albedo", "UserDefinedImage1")     else ""
         let userDefinedImage2TextureFilePath' = if hasBaseColor then substitutionPrefix + albedoTextureFileName.Replace ("BaseColor", "UserDefinedImage2")  elif hasDiffuse then substitutionPrefix + albedoTextureFileName.Replace ("Diffuse", "UserDefinedImage2")    elif hasAlbedo  then substitutionPrefix + albedoTextureFileName.Replace ("Albedo", "UserDefinedImage2")     else ""
 
+        // read normalized scalar factors without accepting a malformed pair
+        let tryGetFactor name =
+            match material.GetNonTextureProperty name with
+            | property when notNull property && property.PropertyType = Assimp.PropertyType.Float &&
+                            property.ByteCount = sizeof<single> ->
+                let value = property.GetFloatValue ()
+                if value >= 0.0f && value <= 1.0f then ValueSome value else ValueNone
+            | _ -> ValueNone
+
+        // keep native material conventions outside the glTF metallic-roughness workflow
+        let defaults = struct (false, Constants.Render.RoughnessDefault, Constants.Render.MetallicDefault)
+        let struct (gltf, roughness, metallic) =
+            match PathF.GetExtensionLower modelFilePath with
+            | ".gltf" | ".glb" ->
+                match tryGetFactor "$mat.roughnessFactor", tryGetFactor "$mat.metallicFactor" with
+                | ValueSome roughness, ValueSome metallic -> struct (true, roughness, metallic)
+                | _ -> defaults
+            | _ -> defaults
+
+        // use the default white occlusion map as the identity for missing glTF maps
+        let defaultMaterial =
+            if gltf then
+                { defaultMaterial with
+                    RoughnessTexture = defaultMaterial.AmbientOcclusionTexture
+                    MetallicTexture = defaultMaterial.AmbientOcclusionTexture }
+            else defaultMaterial
+
         // attempt to load roughness info
-        let roughness = Constants.Render.RoughnessDefault
         let mutable (_, roughnessTextureSlot) = material.GetMaterialTexture (Assimp.TextureType.Roughness, 0)
         if isNull roughnessTextureSlot.FilePath then roughnessTextureSlot.FilePath <- "" // ensure not null
         roughnessTextureSlot.FilePath <- roughnessTextureSlot.FilePath // trim
         let roughnessTexture =
             match contextOpt with
+            | Some _ when gltf && String.IsNullOrEmpty roughnessTextureSlot.FilePath -> defaultMaterial.RoughnessTexture
             | Some context ->
                 match tryCreateTexture roughnessTextureSlot.FilePath context with
                 | Right texture -> texture
+                | Left _ when gltf -> defaultMaterial.RoughnessTexture
                 | Left _ ->
                     match tryCreateTexture gTextureFilePath context with
                     | Right texture -> texture
@@ -1802,16 +1835,17 @@ module PhysicallyBased =
             | None -> defaultMaterial.RoughnessTexture
 
         // attempt to load metallic info
-        let metallic = Constants.Render.MetallicDefault
         let mutable (_, metallicTextureSlot) = material.GetMaterialTexture (Assimp.TextureType.Metalness, 0)
         if isNull metallicTextureSlot.FilePath
         then metallicTextureSlot.FilePath <- "" // ensure not null
         else metallicTextureSlot.FilePath <- PathF.Normalize metallicTextureSlot.FilePath
         let metallicTexture =
             match contextOpt with
+            | Some _ when gltf && String.IsNullOrEmpty metallicTextureSlot.FilePath -> defaultMaterial.MetallicTexture
             | Some context ->
                 match tryCreateTexture metallicTextureSlot.FilePath context with
                 | Right texture -> texture
+                | Left _ when gltf -> defaultMaterial.MetallicTexture
                 | Left _ ->
                     match tryCreateTexture mTextureFilePath context with
                     | Right texture -> texture
@@ -1838,7 +1872,8 @@ module PhysicallyBased =
 
         // attempt to load ambient occlusion info
         let ambientOcclusion = Constants.Render.AmbientOcclusionDefault
-        let mutable (_, ambientOcclusionTextureSlotA) = material.GetMaterialTexture (Assimp.TextureType.Ambient, 0)
+        let occlusionType = if gltf then Assimp.TextureType.Lightmap else Assimp.TextureType.Ambient
+        let mutable (_, ambientOcclusionTextureSlotA) = material.GetMaterialTexture (occlusionType, 0)
         let mutable (_, ambientOcclusionTextureSlotB) = material.GetMaterialTexture (Assimp.TextureType.AmbientOcclusion, 0)
         let ambientOcclusionTextureSlotFilePath =
             if isNull ambientOcclusionTextureSlotA.FilePath then
@@ -1847,9 +1882,11 @@ module PhysicallyBased =
             else ambientOcclusionTextureSlotA.FilePath
         let ambientOcclusionTexture =
             match contextOpt with
+            | Some _ when gltf && String.IsNullOrEmpty ambientOcclusionTextureSlotFilePath -> defaultMaterial.AmbientOcclusionTexture
             | Some context ->
                 match tryCreateTexture ambientOcclusionTextureSlotFilePath context with
                 | Right texture -> texture
+                | Left _ when gltf -> defaultMaterial.AmbientOcclusionTexture
                 | Left _ ->
                     match tryCreateTexture aoTextureFilePath context with
                     | Right texture -> texture
@@ -2122,9 +2159,16 @@ module PhysicallyBased =
                 normalTextureSlot.FilePath
             | None -> ""
 
+        // distinguish explicitly bound glTF maps from inferred Nu maps
+        let gltfChannels =
+            (if gltf && not (String.IsNullOrEmpty roughnessTextureSlot.FilePath) then Constants.Render.GltfRoughnessChannel else 0) |||
+            (if gltf && not (String.IsNullOrEmpty metallicTextureSlot.FilePath) then Constants.Render.GltfMetallicChannel else 0) |||
+            (if gltf && not (String.IsNullOrEmpty ambientOcclusionTextureSlotFilePath) then Constants.Render.GltfOcclusionChannel else 0)
+
         // make material
         let material =
             { AlbedoTexture = albedoTexture
+              GltfChannels = gltfChannels
               RoughnessTexture = roughnessTexture
               MetallicTexture = metallicTexture
               AmbientOcclusionTexture = ambientOcclusionTexture

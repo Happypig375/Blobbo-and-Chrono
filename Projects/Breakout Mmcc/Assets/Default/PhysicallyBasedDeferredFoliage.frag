@@ -146,7 +146,7 @@ void main()
     // compute roughness with specular anti-aliasing (Tokuyoshi & Kaplanyan 2019)
     // NOTE: the SAA algo also includes derivative scalars that are currently not utilized here due to lack of need -
     // https://github.com/google/filament/blob/d7b44a2585a7ce19615dbe226501acc3fe3f0c16/shaders/src/surface_shading_lit.fs#L41-L42
-    float roughness = texture(sampler2D(roughnessTexture, materialRepeatSampler), texCoords).r * material.r;
+    float roughness = texture(sampler2D(roughnessTexture, materialRepeatSampler), texCoords)[(int(material2.y) & 1) != 0 ? 1 : 0] * material.r;
     vec3 du = dFdx(normalPlusOut.xyz);
     vec3 dv = dFdy(normalPlusOut.xyz);
     float variance = SAA_VARIANCE * (dot(du, du) + dot(dv, dv));
@@ -156,7 +156,7 @@ void main()
     roughness = sqrt(sqrt(roughnessPerceptualSquared));
 
     // compute remaining material properties
-    float ambientOcclusion = texture(sampler2D(ambientOcclusionTexture, materialRepeatSampler), texCoords).b * material.b;
+    float ambientOcclusion = texture(sampler2D(ambientOcclusionTexture, materialRepeatSampler), texCoords)[(int(material2.y) & 4) != 0 ? 0 : 2] * material.b;
     materialOut = vec4(roughness, 0.0, ambientOcclusion, 0.0);
 
     // compute subsurface scattering properties
