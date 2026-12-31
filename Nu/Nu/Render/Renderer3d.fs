@@ -1481,7 +1481,9 @@ type private SortableLightMap =
 
     /// Sort light maps into array for uploading to Vulkan.
     /// TODO: consider getting rid of allocation here.
-    static member sortLightMaps lightMapsMax position boundsOpt irradianceMapDefault environmentMapDefault lightMaps =
+    static member sortLightMaps lightMapsMax position irradianceMapDefault environmentMapDefault (lightMaps : SortableLightMap array) =
+
+        // initialize unused slots with the default maps
         let lightMapOrigins = Array.zeroCreate<Vector3> lightMapsMax
         let lightMapMins = Array.zeroCreate<Vector3> lightMapsMax
         let lightMapSizes = Array.zeroCreate<Vector3> lightMapsMax
@@ -1489,15 +1491,15 @@ type private SortableLightMap =
         let lightMapAmbientBrightnesses = Array.zeroCreate<single> lightMapsMax
         let lightMapIrradianceMaps = Array.replicate<Texture> lightMapsMax irradianceMapDefault
         let lightMapEnvironmentFilterMaps = Array.replicate<Texture> lightMapsMax environmentMapDefault
-        let lightMapsFiltered =
-            match boundsOpt with
-            | Some (bounds : Box3) -> lightMaps |> Array.filter (fun lightMap -> lightMap.SortableLightMapBounds.Intersects bounds)
-            | None -> lightMaps
-        for lightMap in lightMapsFiltered do
+
+        // order maps by distance to their bounds
+        for lightMap in lightMaps do
             lightMap.SortableLightMapDistanceSquared <- lightMap.SortableLightMapBounds.DistanceSquared position
         let lightMapsSorted =
-            lightMapsFiltered
+            lightMaps
             |> Array.sortWith (fun lightMap lightMap2 -> lightMap.SortableLightMapDistanceSquared.CompareTo lightMap2.SortableLightMapDistanceSquared)
+
+        // fill the available slots
         for i in 0 .. dec lightMapsMax do
             if i < lightMapsSorted.Length then
                 let lightMap = lightMapsSorted[i]
@@ -1508,6 +1510,8 @@ type private SortableLightMap =
                 lightMapAmbientBrightnesses[i] <- lightMap.SortableLightMapAmbientBrightness
                 lightMapIrradianceMaps[i] <- lightMap.SortableLightMapIrradianceMap
                 lightMapEnvironmentFilterMaps[i] <- lightMap.SortableLightMapEnvironmentFilterMap
+
+        // return the padded arrays for binding
         (lightMapOrigins, lightMapMins, lightMapSizes, lightMapAmbientColors, lightMapAmbientBrightnesses, lightMapIrradianceMaps, lightMapEnvironmentFilterMaps)
 
 /// A sortable light 'projection' used for sorting lights by desirability for rendering.
@@ -7830,6 +7834,9 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                     renderer.StaticLightMaps[lightMapId] <- lightMap
             | _ -> ()
 
+        // discard the previous face's maps when reflection faces share render tasks
+        renderTasks.LightMaps.Clear ()
+
         // collect light maps from cached light maps and ensure they're up to date with their light probes
         for lightMapKvp in renderer.StaticLightMaps do
             let lightMap =
@@ -7865,10 +7872,15 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             |> Array.ofSeq
             |> Array.filter (fun lightMap -> lightMap.SortableLightMapEnabled && geometryFrustum.Intersects lightMap.SortableLightMapBounds)
 
+        // count only populated deferred slots since reflection faces bind the defaults
+        let deferredLightMapsCount =
+            if topLevelRender then min lightMaps.Length Constants.Render.LightMapsMaxDeferred
+            else 0
+
         // sort light maps for deferred rendering relative to eye center
         let (lightMapOrigins, lightMapMins, lightMapSizes, lightMapAmbientColors, lightMapAmbientBrightnesses, lightMapIrradianceMaps, lightMapEnvironmentFilterMaps) =
             if topLevelRender then
-                SortableLightMap.sortLightMaps Constants.Render.LightMapsMaxDeferred eyeCenter None renderer.IrradianceMap renderer.EnvironmentFilterMap lightMaps
+                SortableLightMap.sortLightMaps Constants.Render.LightMapsMaxDeferred eyeCenter renderer.IrradianceMap renderer.EnvironmentFilterMap lightMaps
             else
                 (Array.zeroCreate Constants.Render.LightMapsMaxDeferred,
                  Array.zeroCreate Constants.Render.LightMapsMaxDeferred,
@@ -8247,7 +8259,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                     eyeCenter view geometryProjection renderer.LightingConfig.LightCutoffMargin
                     renderer.LightingConfig.FoggingVarianceOffset renderer.LightingConfig.FoggingVariance renderer.LightingConfig.FoggingVarianceScale renderer.LightingConfig.FoggingBaseHeight foggingHeightFalloff
                     renderer.LightingConfig.SsvfIntensity renderer.LightingConfig.SsvfSteps renderer.LightingConfig.SsvfAsymmetry shadowNear
-                    depthTexture shadowTextureArray shadowMapArray shadowCascades shadowVistas renderer.FogNoiseTexture lightMaps.Length renderer.LightingConfig.LightMapSingletonBlendMargin
+                    depthTexture shadowTextureArray shadowMapArray shadowCascades shadowVistas renderer.FogNoiseTexture deferredLightMapsCount renderer.LightingConfig.LightMapSingletonBlendMargin
                     lightOrigins lightDirections lightColors lightBrightnesses lightAttenuationLinears lightAttenuationQuadratics lightSpecularities lightCutoffs lightTypes lightRadii lightConeInners lightConeOuters lightDesireFogs lightShadowIndices (min lightIds.Length renderTasks.Lights.Count)
                     renderer.ShadowMatricesFlipped renderer.UnfilteredSampler renderer.FilteredSampler renderer.NoiseSampler fogAccumTexture
                     geometryResolution renderer.RenderPassIndex renderer.FullScreenGeometry renderer.PhysicallyBasedPipelines.DeferredFogging3dPipeline renderer.VulkanContext
@@ -8296,7 +8308,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 Texture.recordTransitionLayout ColorAttachmentRead ColorAttachmentWrite lightMappingTexture renderer.VulkanContext.RenderCommandBuffer
                 PhysicallyBased.drawPhysicallyBasedDeferredLightMappingSurface
                     eyeCenter view geometryProjection lightMapOrigins lightMapMins lightMapSizes lightMapAmbientColors lightMapAmbientBrightnesses
-                    (min lightMaps.Length Constants.Render.LightMapsMaxDeferred) renderer.LightingConfig.LightMapSingletonBlendMargin
+                    deferredLightMapsCount renderer.LightingConfig.LightMapSingletonBlendMargin
                     renderTasks.Lights.Count depthTexture normalPlusTexture renderer.UnfilteredSampler lightMappingTexture
                     geometryResolution renderer.RenderPassIndex renderer.FullScreenGeometry renderer.PhysicallyBasedPipelines.DeferredLightMappingPipeline renderer.VulkanContext
                 Texture.recordTransitionLayout ColorAttachmentWrite ColorAttachmentRead lightMappingTexture renderer.VulkanContext.RenderCommandBuffer
@@ -8592,7 +8604,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 | (true, pipeline) -> pipeline
                 | (false, _) -> renderer.PhysicallyBasedPipelines.ForwardWaterPipeline
             let (lightMapOrigins, lightMapMins, lightMapSizes, lightMapAmbientColors, lightMapAmbientBrightnesses, lightMapIrradianceMaps, lightMapEnvironmentFilterMaps) =
-                SortableLightMap.sortLightMaps Constants.Render.LightMapsMaxWater eyeCenter None lightMapFallback.IrradianceMap lightMapFallback.EnvironmentFilterMap lightMaps
+                SortableLightMap.sortLightMaps Constants.Render.LightMapsMaxWater eyeCenter lightMapFallback.IrradianceMap lightMapFallback.EnvironmentFilterMap lightMaps
             let (lightIds, lightOrigins, lightDirections, lightColors, lightBrightnesses, lightAttenuationLinears, lightAttenuationQuadratics, lightSpecularities, lightCutoffs, lightTypes, lightRadii, lightConeInners, lightConeOuters, lightDesireFogs) =
                 SortableLight.sortLights Constants.Render.LightsMaxWater eyeCenter renderTasks.Lights
             let lightShadowIndices =
@@ -8704,18 +8716,27 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                     | (true, pipeline) -> pipeline
                     | (false, _) -> renderer.PhysicallyBasedPipelines.ForwardAnimatedPipeline
             checkBatch pipeline
+
+            // count only maps that intersect the surface and fit in the shader
+            let surfaceBounds = surface.SurfaceBounds.Transform model
+            let surfaceMaps =
+                Array.filter (fun lightMap -> lightMap.SortableLightMapBounds.Intersects surfaceBounds) lightMaps
+            let surfaceMapsCount = min surfaceMaps.Length Constants.Render.LightMapsMaxForward
             let (lightMapOrigins, lightMapMins, lightMapSizes, lightMapAmbientColors, lightMapAmbientBrightnesses, lightMapIrradianceMaps, lightMapEnvironmentFilterMaps) =
-                let surfaceBounds = surface.SurfaceBounds.Transform model
-                SortableLightMap.sortLightMaps Constants.Render.LightMapsMaxForward model.Translation (Some surfaceBounds) lightMapFallback.IrradianceMap lightMapFallback.EnvironmentFilterMap lightMaps
+                SortableLightMap.sortLightMaps Constants.Render.LightMapsMaxForward model.Translation lightMapFallback.IrradianceMap lightMapFallback.EnvironmentFilterMap surfaceMaps
+
+            // prepare lights for this surface
             let (lightIds, lightOrigins, lightDirections, lightColors, lightBrightnesses, lightAttenuationLinears, lightAttenuationQuadratics, lightSpecularities, lightCutoffs, lightTypes, lightRadii, lightConeInners, lightConeOuters, lightDesireFogs) =
                 SortableLight.sortLights Constants.Render.LightsMaxForward model.Translation renderTasks.Lights
             let lightShadowIndices =
                 SortableLight.sortLightShadowIndices renderer.LightShadowIndices lightIds
             let bonesArray =
                 ValueOption.defaultValue [||] boneTransformsOpt
+
+            // render with the populated map count
             VulkanRenderer3d.renderPhysicallyBasedForwardSurfaces
                 morphTargetWeights bonesArray (SList.singleton (model, presence, texCoordsOffset, properties)) model.Mirrored
-                lightMapIrradianceMaps lightMapEnvironmentFilterMaps shadowTextureArray shadowMapArray shadowCascades shadowVistas lightMapOrigins lightMapMins lightMapSizes lightMapAmbientColors lightMapAmbientBrightnesses lightMaps.Length renderer.LightingConfig.LightMapSingletonBlendMargin
+                lightMapIrradianceMaps lightMapEnvironmentFilterMaps shadowTextureArray shadowMapArray shadowCascades shadowVistas lightMapOrigins lightMapMins lightMapSizes lightMapAmbientColors lightMapAmbientBrightnesses surfaceMapsCount renderer.LightingConfig.LightMapSingletonBlendMargin
                 lightOrigins lightDirections lightColors lightBrightnesses lightAttenuationLinears lightAttenuationQuadratics lightSpecularities lightCutoffs lightTypes lightRadii lightConeInners lightConeOuters lightDesireFogs lightShadowIndices (min lightIds.Length renderTasks.Lights.Count) renderer.ShadowMatricesFlipped
                 surface uniformsDescriptorSet samplersDescriptorSet pipeline renderer
 
