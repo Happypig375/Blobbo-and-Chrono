@@ -19,6 +19,32 @@ open Prime
 [<RequireQualifiedAccess>]
 module internal WorldModuleInternal2 =
 
+    type [<Struct>] ShadowCascadeFit =
+        { View : Matrix4x4
+          Extent : single }
+
+    let fitShadowCascade (resolution : Vector2i) (basis : Matrix4x4) (center : Vector3) radius =
+
+        // reserve the shader seam and one texel for snapping on each side at the final texel size
+        let seamTexels = Constants.Render.ShadowCascadeSeamTexels
+        let padding = (seamTexels + 1) * 2
+        let side = min resolution.X resolution.Y
+        let extent =
+            if side > padding then radius * single side / single (side - padding)
+            else
+                Log.warnOnce "Shadow cascade too small for the seam inset. Using the unpadded fit."
+                radius
+
+        // snap in the light basis without moving the depth origin
+        let stepX = extent * 2.0f / single resolution.X
+        let stepY = extent * 2.0f / single resolution.Y
+        let local = center.Transform basis
+        let x = MathF.Round (local.X / stepX) * stepX
+        let y = MathF.Round (local.Y / stepY) * stepY
+        let mutable view = basis
+        view.Translation <- -(v3 x y local.Z)
+        { View = view; Extent = extent }
+
     (* Transition Values *)
     let internal ScreenTransitionMouseLeftId = Gen.id64
     let internal ScreenTransitionMouseMiddleId = Gen.id64
@@ -1954,7 +1980,12 @@ module WorldModule2 =
                         shadowTexturesCount <- inc shadowTexturesCount
 
                 | CascadedLight ->
-                    if shadowCascadesCount < Constants.Render.ShadowCascadesMax then
+
+                    // skip invalid targets before dividing by the texture dimensions
+                    let shadowResolution = world.GeometryViewport.ShadowCascadeResolution
+                    if shadowResolution.X <= 0 || shadowResolution.Y <= 0 then
+                        Log.warnOnce "Skipping cascaded shadows because the texture dimensions must be positive."
+                    elif shadowCascadesCount < Constants.Render.ShadowCascadesMax then
 
                         // compute shadow info
                         let lightId = light.GetId world
@@ -2041,36 +2072,26 @@ module WorldModule2 =
                             // render cascades
                             for i in 0 .. dec Constants.Render.ShadowCascadeLevels do
 
-                                // snap the section center to whole shadow texels in light space so that static shadows
-                                // don't shimmer as the eye translates
-                                // https://learn.microsoft.com/en-us/windows/win32/dxtecharts/common-techniques-to-improve-shadow-depth-maps
+                                // fit the section inside the usable part of the shadow map
                                 let (sectionCenterWorld, sectionRadius) = sections[i]
-                                let shadowResolution = world.GeometryViewport.ShadowCascadeResolution
-                                let shadowTexelSize = sectionRadius * 2.0f / single shadowResolution.X
                                 let lightView = Matrix4x4.CreateLookAt (v3Zero, shadowForward, shadowUp)
-                                let sectionCenterLight = sectionCenterWorld.Transform lightView
-                                let sectionCenterLightSnapped =
-                                    v3
-                                        (floor (sectionCenterLight.X / shadowTexelSize) * shadowTexelSize)
-                                        (floor (sectionCenterLight.Y / shadowTexelSize) * shadowTexelSize)
-                                        sectionCenterLight.Z
-                                let sectionCenterSnapped = sectionCenterLightSnapped.Transform lightView.Inverted
+                                let fit =
+                                    WorldModuleInternal2.fitShadowCascade shadowResolution lightView sectionCenterWorld sectionRadius
+                                let sectionViewOrtho = fit.View
+                                let sectionExtent = fit.Extent
 
-                                // compute ortho view and projection; depth starts at the light-facing end of the cascade's cull
-                                // volume (the gather extent past its sphere's edge, as the view looks along the light) and spans
-                                // the shared scale, so only casters beyond the gather extent would ever be pancaked
-                                let sectionViewOrtho = Matrix4x4.CreateLookAt (sectionCenterSnapped, sectionCenterSnapped + shadowForward, shadowUp)
+                                // widen only the lateral bounds and keep the shared depth scale
                                 let sectionDepthNear = -sectionRadius - cascadeDepthExtension
                                 let sectionProjectionOrtho =
                                     Matrix4x4.CreateOrthographicOffCenter
-                                        (-sectionRadius, sectionRadius, -sectionRadius, sectionRadius, sectionDepthNear, sectionDepthNear + cascadeDepthScale)
+                                        (-sectionExtent, sectionExtent, -sectionExtent, sectionExtent, sectionDepthNear, sectionDepthNear + cascadeDepthScale)
 
                                 // compute this cascade's cull frustum - its square in light space, reaching toward the light by
                                 // the gather extent (since casters there can shadow it) and ending at the far side of its
                                 // sphere (since nothing beyond can shadow inside it)
                                 let cascadeCullProjection =
                                     Matrix4x4.CreateOrthographicOffCenter
-                                        (-sectionRadius, sectionRadius, -sectionRadius, sectionRadius, -sectionRadius - cascadeDepthExtension, sectionRadius)
+                                        (-sectionExtent, sectionExtent, -sectionExtent, sectionExtent, -sectionRadius - cascadeDepthExtension, sectionRadius)
                                 let cascadeCullFrustum = Frustum (sectionViewOrtho * cascadeCullProjection)
 
                                 // cull the gathered casters to this cascade so smaller cascades don't draw everything, keeping

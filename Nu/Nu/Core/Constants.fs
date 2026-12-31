@@ -317,6 +317,7 @@ module Render =
     let [<Literal>] ShadowCascadeDepthExtension = 1.0f // how far beyond each cascade toward the light, relative to the light cutoff, casters are gathered for pancaking
     let [<Literal>] ShadowCascadeRadiusSteps = 4.0f // steps per doubling that cascade radii are rounded up to
     let [<Literal>] ShadowCascadeRadiusUsageMin = 0.6f // how much of a cascade's radius must be needed for it to be kept rather than refit
+    let [<Literal>] ShadowCascadeSeamTexels = 6 // must match SHADOW_CASCADE_SEAM_TEXELS in lighting shaders
     let [<Literal>] ShadowVistaLevel = ShadowCascadeLevels // face index of a cascaded light's vista shadow pass, following its cascade levels
     let [<Uniform>] mutable ShadowVistaResolution = match ConfigurationManager.AppSettings["ShadowVistaResolution"] with null -> 4096 | value -> max 512 (scvalue value)
     let [<Literal>] ShadowMatricesMax = ShadowTexturesMax + ShadowCascadesMax * ShadowCascadeLevels + ShadowCascadesMax // NOTE: remember to update SHADOW_MATRICES_MAX in shaders when changing this!
