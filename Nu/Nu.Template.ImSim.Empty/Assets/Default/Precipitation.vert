@@ -208,7 +208,8 @@ void main()
 
     // fade particles at the volume's edges, too near the eye, and where sheltered from the sky
     float distance = length(fromEye);
-    fade = smoothstep(volume * 0.5, volume * 0.35, length(offset)) * smoothstep(0.0, NEAR_FADE, distance);
+    float edgeFade = 1.0 - smoothstep(volume * 0.35, volume * 0.5, length(offset));
+    fade = edgeFade * smoothstep(0.0, NEAR_FADE, distance);
     fade *= 1.0 - smoothstep(precipitation.ceilingBegin, precipitation.ceilingEnd, center.y); // forms within the clouds
     if (center.y < precipitation.waterLevel) fade = 0.0; // hidden beneath the water
     if (precipitation.obstructionEnabled != 0)
