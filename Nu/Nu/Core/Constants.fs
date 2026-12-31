@@ -579,6 +579,7 @@ module Physics =
     let [<Uniform>] GravityDefault = Vector3 (0.0f, -9.80665f, 0.0f)
     let [<Literal>] FrictionDefault = 0.5f
     let [<Literal>] AngularDampingDefault = 0.2f
+    let [<Literal>] TriangleVertexCount = 3
     let [<Literal>] CollisionWildcard = "*"
     let [<Literal>] Collision2dLinearSlop = 0.005f // Box2D default in meters; the package constant is internal.
     let [<Uniform>] mutable Collision2dSteps = match ConfigurationManager.AppSettings["Collision2dSteps"] with null -> 4 | value -> scvalue value

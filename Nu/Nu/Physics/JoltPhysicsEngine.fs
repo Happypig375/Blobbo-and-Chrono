@@ -485,21 +485,31 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
         scShapeSettings.AddShape (&center, &rotation, shapeSettings, uint bodyShapeId)
 
     static member private attachBodyBvhTriangles (bodyProperties : BodyProperties) (vertices : Vector3 array) (transformOpt : Affine option) (propertiesOpt : BodyShapeProperties option) (scShapeSettings : StaticCompoundShapeSettings) =
-        let triangles =
-            vertices
-            |> Seq.chunkBySize 3
-            |> Seq.map (fun t -> Triangle (&t[0], &t[1], &t[2]))
-            |> Array.ofSeq
-        use shapeSettings = new MeshShapeSettings (triangles)
-        shapeSettings.Sanitize ()
-        let transform = JoltPhysicsEngine.getShapeTransform bodyProperties transformOpt
-        let struct (center, rotation, shapeScale) = struct (transform.Translation, transform.Rotation, transform.Scale)
-        use shapeSettings =
-            if shapeScale <> v3One
-            then new ScaledShapeSettings (shapeSettings, &shapeScale) : ShapeSettings
-            else shapeSettings
-        let bodyShapeId = match propertiesOpt with Some properties -> properties.BodyShapeIndex | None -> bodyProperties.BodyIndex
-        scShapeSettings.AddShape (&center, &rotation, shapeSettings, uint bodyShapeId)
+
+        // require a nonempty list of complete triangles
+        if vertices.Length > 0 && vertices.Length % Constants.Physics.TriangleVertexCount = 0 then
+
+            // build and sanitize the mesh
+            let triangles =
+                vertices
+                |> Seq.chunkBySize Constants.Physics.TriangleVertexCount
+                |> Seq.map (fun t -> Triangle (&t[0], &t[1], &t[2]))
+                |> Array.ofSeq
+            use shapeSettings = new MeshShapeSettings (triangles)
+            shapeSettings.Sanitize ()
+
+            // apply the body and shape transforms
+            let transform = JoltPhysicsEngine.getShapeTransform bodyProperties transformOpt
+            let struct (center, rotation, shapeScale) = struct (transform.Translation, transform.Rotation, transform.Scale)
+            use shapeSettings =
+                if shapeScale <> v3One
+                then new ScaledShapeSettings (shapeSettings, &shapeScale) : ShapeSettings
+                else shapeSettings
+
+            // attach the mesh with its shape index
+            let bodyShapeId = match propertiesOpt with Some properties -> properties.BodyShapeIndex | None -> bodyProperties.BodyIndex
+            scShapeSettings.AddShape (&center, &rotation, shapeSettings, uint bodyShapeId)
+        else Log.warnOnce "Ignoring empty or incomplete Jolt triangle mesh."
 
     static member private attachBodyBoundsShape (bodyProperties : BodyProperties) (points : Vector3 array) (transformOpt : Affine option) (propertiesOpt : BodyShapeProperties option) (scShapeSettings : StaticCompoundShapeSettings) =
         let bounds = Box3.Enclose points
@@ -812,16 +822,23 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
 
     static member private createBody3 (bodyId : BodyId) (bodyProperties : BodyProperties) (physicsEngine : JoltPhysicsEngine) =
 
-        // create either a character or a non-character body, ensuring we have at least one shape child in order to
-        // avoid jolt error
+        // attach the body shapes and supply an empty child if all were skipped
+        let attachShapes (scShapeSettings : StaticCompoundShapeSettings) =
+
+            // keep valid children of compound shapes
+            JoltPhysicsEngine.attachBodyShape bodyProperties bodyProperties.BodyShape scShapeSettings physicsEngine
+
+            // supply the required child for an empty compound
+            if scShapeSettings.NumSubShapes = 0u then
+                let position = v3Zero
+                let rotation = quatIdentity
+                let centerOfMass = v3Zero
+                use emptyShapeSettings = new EmptyShapeSettings (&centerOfMass)
+                scShapeSettings.AddShape (&position, &rotation, emptyShapeSettings)
+
+        // configure the body representation
         use scShapeSettings = new StaticCompoundShapeSettings ()
-        JoltPhysicsEngine.attachBodyShape bodyProperties bodyProperties.BodyShape scShapeSettings physicsEngine
-        if scShapeSettings.NumSubShapes = 0u then
-            let position = v3Zero
-            let rotation = quatIdentity
-            let centerOfMass = v3Zero
-            use emptyShapeSettings = new EmptyShapeSettings (&centerOfMass)
-            scShapeSettings.AddShape (&position, &rotation, emptyShapeSettings)
+        attachShapes scShapeSettings
         let objectLayer = JoltPhysicsEngine.computeObjectLayer bodyProperties.Enabled bodyProperties.BodyType
         let motionType = JoltPhysicsEngine.computeMotionType bodyProperties.Enabled bodyProperties.BodyType
         let characterProperties =
@@ -860,7 +877,7 @@ and [<ReferenceEquality>] JoltPhysicsEngine =
 
             // inner shape config (must be set after Shape property)
             use scShapeSettingsInner = new StaticCompoundShapeSettings ()
-            JoltPhysicsEngine.attachBodyShape bodyProperties bodyProperties.BodyShape scShapeSettingsInner physicsEngine
+            attachShapes scShapeSettingsInner
             use innerBodyShape = scShapeSettingsInner.Create ()
             JoltPhysicsEngine.setBodyShapeUserData bodyProperties innerBodyShape
             characterSettings.InnerBodyShape <- innerBodyShape
