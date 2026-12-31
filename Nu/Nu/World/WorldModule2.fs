@@ -1126,15 +1126,20 @@ module WorldModule2 =
                             yield struct (distanceSquared, abs (scalar - oldDisplayScalar), scalar, candidateSize) }
                     |> Seq.min
                     |> fun struct (_, _, scalar, size) -> scalar, size
+
+                // try to snap the window to the selected size
                 let _, snappedSize = selectDisplayScalarAndSize windowSize
                 if snappedSize <> windowSize then
                     World.trySetWindowSize snappedSize world
                     let actualWindowSize = World.getWindowSizeOtherwiseViewportSize world
                     if actualWindowSize.X < snappedSize.X || actualWindowSize.Y < snappedSize.Y then
                         World.trySetWindowFullScreen true world
+
+                // limit the scale to what fits if the window could not reach the requested size
                 let windowSize = World.getWindowSizeOtherwiseViewportSize world
                 let displayScalar, _ = selectDisplayScalarAndSize windowSize
-                World.synchronizeViewports windowSize displayScalar world
+                let scalarLimit = max 1 (min (windowSize.X / virtualSize.X) (windowSize.Y / virtualSize.Y))
+                World.synchronizeViewports windowSize (min displayScalar scalarLimit) world
 
         static member internal processWindowResize (world : World) =
             let windowSize = World.getWindowSizeOtherwiseViewportSize world

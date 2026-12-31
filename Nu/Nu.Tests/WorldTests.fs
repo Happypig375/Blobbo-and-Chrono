@@ -6,6 +6,7 @@
 
 namespace Nu.Tests
 open System
+open System.Numerics
 open NUnit.Framework
 open Prime
 open Nu
@@ -36,6 +37,34 @@ module WorldTests =
             Viewport.getFrustum world.Eye3dCenter world.Eye3dRotation world.Eye3dFieldOfView expectedViewport
         Assert.Equal (expectedFrustum, world.Eye3dFrustumInterior)
         Globals.Render.DisplayScalar <- previousScalar
+
+    let [<Test; NonParallelizable>] ``A constrained window keeps the scene and mouse centered on repeated resize.`` () =
+        let previousScalar = Globals.Render.DisplayScalar
+        let eyeMarginPrevious = Constants.Engine.EyeMarginMaxScalar
+        try
+
+            // simulate a drawable that cannot resize to the next scale
+            let resolution = v2i 640 360
+            let windowSize = v2i 1366 768
+            Globals.Render.DisplayScalar <- 2
+            Constants.Engine.EyeMarginMaxScalar <- v2Zero
+            let world = makeStubWorld ()
+            World.setEye2dSize resolution.V2 world
+            World.setWindowViewport (Viewport.makeWindow1 windowSize) world
+
+            // check the scene and mouse after each resize
+            for _ in 1 .. 2 do
+                World.setDisplayVirtualResolution resolution world
+                let viewport = world.WindowViewport
+                Assert.Equal (2, viewport.DisplayScalar)
+                Assert.Equal (windowSize, viewport.Outer.Size)
+                Assert.Equal (v2i 43 24, viewport.Bounds.Min)
+                Assert.Equal (resolution * 2, viewport.Bounds.Size)
+                let center = windowSize.V2 * 0.5f - viewport.Bounds.Min.V2
+                Assert.Equal (v2Zero, Viewport.mouseToWorld2d true v2Zero world.Eye2dViewed center viewport)
+        finally
+            Globals.Render.DisplayScalar <- previousScalar
+            Constants.Engine.EyeMarginMaxScalar <- eyeMarginPrevious
 
     let [<Test; NonParallelizable>] ``Display virtual resolution preserves custom eye size.`` () =
         let previousScalar = Globals.Render.DisplayScalar
