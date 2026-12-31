@@ -8656,17 +8656,33 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         // attempt to render precipitation over the scene, only from the eye since light maps shouldn't capture it
         VulkanRenderer3d.beginTiming "Precipitation" topLevelRender renderer
         if topLevelRender then
-            match Seq.tryLast renderTasks.Precipitations with
-            | Some precipitation ->
+
+            // find the last source with at least one instance of each kind
+            let requests = renderTasks.Precipitations
+            let rainIndex =
+                requests.FindLastIndex (fun p ->
+                    Single.IsFinite p.RainWidth && p.RainWidth > 0.0f &&
+                    p.Rain * single Weather.RainCountMax >= 1.0f)
+            let snowIndex = requests.FindLastIndex (fun p -> p.Snow * single Weather.SnowCountMax >= 1.0f)
+
+            // use only the winning components with their source's motion and lighting
+            let draw index =
+                let precipitation = requests[index]
+                let rain = if index = rainIndex then precipitation.Rain else 0.0f
+                let snow = if index = snowIndex then precipitation.Snow else 0.0f
                 Weather.drawPrecipitation
                     eyeCenter view geometryProjection
-                    precipitation.Wind precipitation.WindOffset precipitation.Rain precipitation.RainColor precipitation.RainWidth precipitation.Snow precipitation.SnowColor precipitation.SnowSize
+                    precipitation.Wind precipitation.WindOffset rain precipitation.RainColor precipitation.RainWidth
+                    snow precipitation.SnowColor precipitation.SnowSize
                     precipitation.FallOffsets precipitation.SwayOffset precipitation.SkyLight precipitation.CeilingOpt
                     (match underwaterOpt with Some water -> water.WaterLevel | None -> Single.NegativeInfinity) renderer.LightingConfig.LightCutoffMargin
                     lightOrigins lightDirections lightColors lightBrightnesses lightAttenuationLinears lightAttenuationQuadratics lightCutoffs lightTypes lightConeInners lightConeOuters lightShadowIndices (min lightIds.Length renderTasks.Lights.Count)
                     renderer.ShadowMatricesFlipped renderer.ObstructionOpt renderer.ObstructionColorTexture shadowTextureArray shadowMapArray renderer.UnfilteredSampler
                     compositionTexture depthBufferTexture geometryResolution renderer.QuadGeometry renderer.PrecipitationPipeline renderer.VulkanContext
-            | None -> ()
+
+            // draw rain before snow and issue a shared source only once
+            if rainIndex >= 0 then draw rainIndex
+            if snowIndex >= 0 && snowIndex <> rainIndex then draw snowIndex
         VulkanRenderer3d.endTiming topLevelRender renderer
 
         // render forward (static and animated) surfaces to depth and composition attachments
