@@ -32,6 +32,37 @@ Look here to get started with your own project in Nu -
 
 [API Documentation](https://bryanedds.github.io/Nu/) - a basic API reference.
 
+Resolved reflections in custom deferred coloring
+------------------------------------------------
+
+When replacing `PhysicallyBasedDeferredColoring.frag`, reuse Nu's screen-space
+reflection for ordinary static surfaces. Sample `ssrlTexture` (set 0, binding 15)
+at the current pixel with `unfilteredSampler` (set 1, binding 0). Its RGB already
+includes the reflection weight. Alpha tells you how much of the environment
+specular term to replace. Use the existing filtered environment multiplied by
+ambient light for `specularEnvironment`. The trace already includes emission,
+reflection intensity and the screen-space reflection boost. Apply the surface's
+single-scattering factor once to the combined light.
+
+```glsl
+vec4 ssrl = lighting.ssrlEnabled == 1
+    ? texture(sampler2D(ssrlTexture, unfilteredSampler), texCoords)
+    : vec4(0.0);
+vec3 specular = ((1.0 - ssrl.a) * specularEnvironment + ssrl.rgb) * scatterSingle;
+```
+
+Keep the separate multiple-scattering addition that follows this blend. It
+uses irradiance and indirect light even when the reflection is fully weighted.
+
+Disabled reflections and a zero sample leave the environment unchanged. With
+temporal filtering, a ray miss can still receive reflections from nearby pixels
+or earlier frames. Use the sampled value even then. Multiplying RGB by alpha
+again darkens partial reflections. A custom normal or coating may require a
+different ray direction.
+
+Run `python3 Nu/Nu.Tests/ShaderExamples/ResolvedReflections.py` to check the
+example against the template, descriptor writes and four blend cases.
+
 Some Media on the Nu Game Engine
 ================================
 
