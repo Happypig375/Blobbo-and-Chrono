@@ -1798,6 +1798,7 @@ type [<ReferenceEquality>] private RenderTasks =
       DeferredStaticRemovals : struct (string * StaticModelSurfaceKey) List
       DeferredStaticClippedRemovals : struct (string * StaticModelSurfaceKey) List
       DeferredAnimatedRemovals : struct (string * AnimatedModelSurfaceKey) List
+      mutable ShadowClippedHash : int64
       mutable ShadowBufferIndexOpt : int option }
 
     static member make () =
@@ -1829,6 +1830,7 @@ type [<ReferenceEquality>] private RenderTasks =
           DeferredStaticRemovals = List ()
           DeferredStaticClippedRemovals = List ()
           DeferredAnimatedRemovals = List ()
+          ShadowClippedHash = 0L
           ShadowBufferIndexOpt = None }
 
     static member clear lightProbesIncluded renderTasks =
@@ -1878,6 +1880,7 @@ type [<ReferenceEquality>] private RenderTasks =
         for item in renderTasks.DeferredTerrains.Values do
             item.Clear ()
 
+        renderTasks.ShadowClippedHash <- 0L
         renderTasks.ShadowBufferIndexOpt <- None
 
     static member sweep renderTasks =
@@ -1931,8 +1934,11 @@ type [<ReferenceEquality>] private RenderTasks =
 
     static member shadowUpToDate lightShadowConfigChanged renderingConfigChanged renderTasks renderTasksCached =
 
-        if not lightShadowConfigChanged && not renderingConfigChanged then
+        // compare the captured alpha inputs before inspecting shared surfaces
+        if  not lightShadowConfigChanged && not renderingConfigChanged &&
+            renderTasks.ShadowClippedHash = renderTasksCached.ShadowClippedHash then
 
+            // compare each caster group with the previous pass
             let deferredStaticCached =
                 renderTasks.DeferredStatic.Count = renderTasksCached.DeferredStatic.Count &&
                 let mutable changed = false
@@ -2066,6 +2072,7 @@ type [<ReferenceEquality>] private RenderTasks =
                     bo = boCached && // TODO: P1: optimize?
                     PhysicallyBasedSurfaceFns.equals s sCached)
 
+            // reuse the shadow only when every group matches
             deferredStaticCached &&
             deferredStaticPreBatchesCached &&
             deferredStaticClippedCached &&
@@ -2077,17 +2084,72 @@ type [<ReferenceEquality>] private RenderTasks =
 
         else false
 
-    /// Hash the shadow casters in a shadow pass's render tasks, covering what shadowUpToDate compares. The order of
-    /// instances within a list matters to it, but the order of entries across dictionaries doesn't since dictionaries
-    /// don't keep a stable order, so each entry's hash is scrambled and summed with the others.
+    static member private combineShadowHash (hash : int64) (value : int) =
+
+        // fold one value into the ordered hash
+        (hash ^^^ int64 value) * Constants.Render.ShadowHashPrime
+
+    static member private scrambleShadowHash (hash : int64) =
+
+        // mix each entry before summing across unordered dictionaries
+        let hash = (hash ^^^ (hash >>> Constants.Render.ShadowHashShiftFirst)) * Constants.Render.ShadowHashMixFirst
+        let hash = (hash ^^^ (hash >>> Constants.Render.ShadowHashShiftSecond)) * Constants.Render.ShadowHashMixSecond
+        hash ^^^ (hash >>> Constants.Render.ShadowHashShiftFinal)
+
+    /// Sample clipped casters again when a kept texture can finish loading between frames.
+    static member shadowClippedHash renderTasks =
+
+        // capture the current albedo even when the surface itself is unchanged
+        let inline combine hash value = RenderTasks.combineShadowHash hash value
+        let inline hashSurface hash mirrored (surface : PhysicallyBasedSurface) =
+
+            // include surface identity, winding and the currently bound image
+            let hash = combine hash (PhysicallyBasedSurface.hash surface)
+            let hash = combine hash (if mirrored then 1 else 0)
+            match surface.SurfaceMaterial.AlbedoTexture with
+            | EmptyTexture -> hash
+            | texture ->
+                let imageView = texture.ImageView
+                combine (combine hash (int texture.Id)) (imageView.GetHashCode ())
+
+        // hash each clipped instance with its atlas coordinates
+        let mutable total = 0L
+        for entryOuter in renderTasks.DeferredStaticClipped do
+            let seed = combine Constants.Render.ShadowClippedSeed (entryOuter.Key.GetHashCode ())
+            for entryInner in entryOuter.Value do
+                if entryInner.Value.Count > 0 then
+                    let mutable hash = hashSurface seed entryInner.Key.Mirrored entryInner.Key.StaticSurface
+                    for struct (model, castShadow, _, _, _, inset, _) in entryInner.Value do
+                        hash <- combine (combine hash (model.GetHashCode ())) (if castShadow then 1 else 0)
+                        hash <- combine hash (inset.GetHashCode ())
+                    total <- total + RenderTasks.scrambleShadowHash hash
+
+        // include the contents of pre-batches that keep their identifiers
+        for entryOuter in renderTasks.DeferredStaticClippedPreBatches do
+            let seed = combine Constants.Render.ShadowClippedBatchSeed (entryOuter.Key.GetHashCode ())
+            for entryInner in entryOuter.Value do
+                let struct (mirrored, surface, items, bounds) = entryInner.Value
+                let preBatchId = entryInner.Key
+                let hash = combine (combine seed (preBatchId.GetHashCode ())) (bounds.GetHashCode ())
+                let mutable hash = hashSurface hash mirrored surface
+                for i in 0 .. dec items.Length do
+                    let item = &items[i]
+                    hash <- combine hash (item.ModelMatrix.GetHashCode ())
+                    hash <- combine hash (item.Inset.GetHashCode ())
+                    hash <- combine hash (item.Bounds.GetHashCode ())
+                    hash <- combine hash (item.Presence.GetHashCode ())
+                    hash <- combine hash (if item.CastShadow then 1 else 0)
+                    hash <- combine hash (if item.ShadowObstructs then 1 else 0)
+                total <- total + RenderTasks.scrambleShadowHash hash
+        total
+
+    /// Hash the remaining casters for reuse across static passes. Scramble and sum each entry so dictionary order
+    /// does not matter while preserving the order of instances within each entry.
     static member shadowHash renderTasks =
 
         // hashing operations
-        let inline combine (hash : int64) (value : int) = (hash ^^^ int64 value) * 1099511628211L
-        let inline scramble (hash : int64) =
-            let hash = (hash ^^^ (hash >>> 30)) * -4658895280553007687L
-            let hash = (hash ^^^ (hash >>> 27)) * -7723592293110705685L
-            hash ^^^ (hash >>> 31)
+        let inline combine hash value = RenderTasks.combineShadowHash hash value
+        let inline scramble hash = RenderTasks.scrambleShadowHash hash
         let mutable total = 0L
 
         // hash static instances
@@ -2099,28 +2161,12 @@ type [<ReferenceEquality>] private RenderTasks =
                     hash <- combine (combine hash (model.GetHashCode ())) (if castShadow then 1 else 0)
                 total <- total + scramble hash
 
-        // hash clipped static instances
-        for entryOuter in renderTasks.DeferredStaticClipped do
-            let entryOuterKeyHash = let entryOuterKey = entryOuter.Key in entryOuterKey.GetHashCode ()
-            for entryInner in entryOuter.Value do
-                let mutable hash = combine (combine 2L entryOuterKeyHash) (StaticModelSurfaceKey.hash entryInner.Key)
-                for struct (model, castShadow, _, _, _, _, _) in entryInner.Value do
-                    hash <- combine (combine hash (model.GetHashCode ())) (if castShadow then 1 else 0)
-                total <- total + scramble hash
-
         // hash static pre-batches
         for entryOuter in renderTasks.DeferredStaticPreBatches do
             let entryOuterKeyHash = let entryOuterKey = entryOuter.Key in entryOuterKey.GetHashCode ()
             for entryInner in entryOuter.Value do
                 let entryInnerKeyHash = let entryInnerKey = entryInner.Key in entryInnerKey.GetHashCode ()
                 total <- total + scramble (combine (combine 3L entryOuterKeyHash) entryInnerKeyHash)
-
-        // hash clipped static pre-batches
-        for entryOuter in renderTasks.DeferredStaticClippedPreBatches do
-            let entryOuterKeyHash = let entryOuterKey = entryOuter.Key in entryOuterKey.GetHashCode ()
-            for entryInner in entryOuter.Value do
-                let entryInnerKeyHash = let entryInnerKey = entryInner.Key in entryInnerKey.GetHashCode ()
-                total <- total + scramble (combine (combine 4L entryOuterKeyHash) entryInnerKeyHash)
 
         // hash foliage pre-batches
         for entryOuter in renderTasks.DeferredFoliage do
@@ -2388,6 +2434,9 @@ type [<ReferenceEquality>] VulkanRenderer3d =
           mutable IrradiancePipeline : IrradiancePipeline
           mutable EnvironmentFilterPipeline : EnvironmentFilterPipeline
           mutable PhysicallyBasedPipelines : PhysicallyBasedPipelines
+          ShadowStaticClippedPointPipeline : PhysicallyBasedShadowPipeline
+          ShadowStaticClippedSpotPipeline : PhysicallyBasedShadowPipeline
+          ShadowStaticClippedDirectionalPipeline : PhysicallyBasedShadowPipeline
           ShadowMatricesFlipped : Matrix4x4 array
           LightShadowIndices : Dictionary<uint64, int>
           LightsDesiringShadows : Dictionary<uint64, SortableLight>
@@ -3747,6 +3796,8 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         else surface
 
     static member private handleReloadShaders renderer =
+
+        // reload the renderer pipelines
         Pipeline.reloadShaders renderer.SkyBoxPipeline.Pipeline renderer.VulkanContext
         Pipeline.reloadShaders renderer.AtmosphereTransmittancePipeline.Pipeline renderer.VulkanContext
         Pipeline.reloadShaders renderer.AtmosphereMultiScatteringPipeline.Pipeline renderer.VulkanContext
@@ -3760,6 +3811,13 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         Pipeline.reloadShaders renderer.IrradiancePipeline.Pipeline renderer.VulkanContext
         Pipeline.reloadShaders renderer.EnvironmentFilterPipeline.Pipeline renderer.VulkanContext
         PhysicallyBased.reloadPhysicallyBasedShaders renderer.PhysicallyBasedPipelines renderer.VulkanContext
+        Pipeline.reloadShaders renderer.ShadowStaticClippedPointPipeline.Pipeline renderer.VulkanContext
+        Pipeline.reloadShaders renderer.ShadowStaticClippedSpotPipeline.Pipeline renderer.VulkanContext
+        Pipeline.reloadShaders renderer.ShadowStaticClippedDirectionalPipeline.Pipeline renderer.VulkanContext
+
+        // discard shadows made with the previous alpha test
+        VulkanRenderer3d.invalidateShadowSlots renderer
+        renderer.LightShadowConfigChanged <- true
     
     static member private handleLoadRenderPackage hintPackageName renderer =
         VulkanRenderer3d.tryLoadRenderPackage hintPackageName renderer
@@ -4958,11 +5016,15 @@ type [<ReferenceEquality>] VulkanRenderer3d =
     /// Get a shadow pass's casters and their hash, taking the kept casters of a static shadow pass sent to draw with
     /// them.
     static member private getShadowTasks renderPass renderTasks renderer =
+
+        // reuse only the hash of casters independent of texture loading
         let mutable kept = Unchecked.defaultof<_>
-        if  renderer.StaticShadowPassesKept.Contains renderPass &&
-            renderer.StaticShadowTasks.TryGetValue (renderPass, &kept) then
-            kept
-        else struct (renderTasks, RenderTasks.shadowHash renderTasks)
+        let struct (tasks, hash) =
+            if  renderer.StaticShadowPassesKept.Contains renderPass &&
+                renderer.StaticShadowTasks.TryGetValue (renderPass, &kept)
+            then kept
+            else struct (renderTasks, RenderTasks.shadowHash renderTasks)
+        struct (tasks, hash + RenderTasks.shadowClippedHash tasks)
 
     /// Begin rendering a shadow to the given attachments.
     static member private beginPhysicallyBasedShadow loadOperation colorAttachment depthAttachment resolution renderer =
@@ -5244,6 +5306,11 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                     match renderPass with
                     | ShadowPass (shadowLightId, Some (shadowCascadeLevel, _, _), _, _, _, _) when
                         lightId = shadowLightId && shadowCascadeLevel < Constants.Render.ShadowCascadeLevels && shadowCascadeBufferIndex < Constants.Render.ShadowCascadesMax ->
+
+                        // snapshot the cascade before comparing it with the previous frame
+                        renderTasks.ShadowClippedHash <- RenderTasks.shadowClippedHash renderTasks
+
+                        // redraw a moved or changed cascade
                         let shouldDraw =
                             match (renderer.RenderPasses2.TryGetValue renderPass : bool * RenderTasks) with
                             | (true, renderTasksCached) ->
@@ -5339,9 +5406,35 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             occlusionViewOpt
         else ValueNone
 
+    static member private writeShadowInset (inset : Box2) index (fields : single array) =
+
+        // match the visible instance layout at location 11
+        let offset = index * Constants.Render.InstanceFieldCount + Constants.Render.InstanceInsetOffset
+        fields[offset] <- inset.Min.X
+        fields[offset + 1] <- inset.Min.Y
+        fields[offset + 2] <- inset.Min.X + inset.Size.X
+        fields[offset + 3] <- inset.Min.Y + inset.Size.Y
+
+    static member private drawShadowSurfaces
+        clipped cubeMapFace morphTargetWeights bones count mirrored (surface : PhysicallyBasedSurface)
+        uniformsDescriptorSet pipeline renderer =
+
+        // bind the repeat sampler only for clipped casters
+        let material = surface.SurfaceMaterial
+        let geometry = surface.PhysicallyBasedGeometry
+        if clipped then
+            PhysicallyBased.drawPhysicallyBasedShadowClippedSurfaces
+                mirrored cubeMapFace count renderer.InstanceFields material renderer.MaterialSamplers[Constants.Render.MaterialRepeatSamplerIndex] geometry
+                uniformsDescriptorSet pipeline renderer.VulkanContext
+        else
+            PhysicallyBased.drawPhysicallyBasedShadowSurfaces
+                cubeMapFace morphTargetWeights bones count renderer.InstanceFields mirrored material geometry
+                uniformsDescriptorSet pipeline renderer.VulkanContext
+
     /// Render the instances of a surface into a shadow, leaving out those hidden from the light.
     static member private renderPhysicallyBasedShadowSurfaces
-        cubeMapFace occlusionViewOpt morphTargetWeights bones (parameters : struct (Matrix4x4 * bool * bool * Presence * Box3 * Box2 * MaterialProperties) List) mirrored (surface : PhysicallyBasedSurface)
+        clipped cubeMapFace occlusionViewOpt morphTargetWeights bones
+        (parameters : struct (Matrix4x4 * bool * bool * Presence * Box3 * Box2 * MaterialProperties) List) mirrored (surface : PhysicallyBasedSurface)
         uniformsDescriptorSet pipeline renderer =
 
         // ensure we have a large enough instance fields array
@@ -5354,15 +5447,16 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         // NOTE: parameters are left as they are since they're compared against to find whether a shadow has changed.
         let mutable i = 0
         for j in 0 .. dec parameters.Count do
-            let struct (model, _, _, _, bounds, _, _) = parameters[j]
+            let struct (model, _, _, _, bounds, inset, _) = parameters[j]
             if not (OcclusionView.isOccluded bounds occlusionViewOpt) then
                 model.ToArray (renderer.InstanceFields, i * Constants.Render.InstanceFieldCount)
+                if clipped then VulkanRenderer3d.writeShadowInset inset i renderer.InstanceFields
                 i <- inc i
 
         // draw deferred surfaces
-        PhysicallyBased.drawPhysicallyBasedShadowSurfaces
-            cubeMapFace morphTargetWeights bones i renderer.InstanceFields mirrored surface.SurfaceMaterial surface.PhysicallyBasedGeometry
-            uniformsDescriptorSet pipeline renderer.VulkanContext
+        VulkanRenderer3d.drawShadowSurfaces
+            clipped cubeMapFace morphTargetWeights bones i mirrored surface
+            uniformsDescriptorSet pipeline renderer
 
         // track geometry instancing
         renderer.GeometryInstanced.Add surface.PhysicallyBasedGeometry |> ignore<bool>
@@ -5372,7 +5466,8 @@ type [<ReferenceEquality>] VulkanRenderer3d =
     /// NOTE: items are checked against the frustum here only when there's no occlusion view, which has checked them
     /// already otherwise.
     static member private renderPhysicallyBasedShadowSurfacePreBatch
-        obstruction shadowLightType (shadowFrustum : Frustum) occlusionViewOpt morphTargetWeights bones (parameters : StaticModelSurfacePreBatchItem array) mirrored (surface : PhysicallyBasedSurface)
+        clipped obstruction shadowLightType (shadowFrustum : Frustum) occlusionViewOpt morphTargetWeights bones
+        (parameters : StaticModelSurfacePreBatchItem array) mirrored (surface : PhysicallyBasedSurface)
         uniformsDescriptorSet pipeline renderer =
 
         // ensure we have a large enough instance fields array
@@ -5391,12 +5486,13 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 (itemsVisibleOpt.IsSome || VulkanRenderer3d.shouldRenderShadow (obstruction, shadowLightType, shadowFrustum, &parameters[itemIndex])) then
                 let item = &parameters[itemIndex]
                 item.ModelMatrix.ToArray (renderer.InstanceFields, i * Constants.Render.InstanceFieldCount)
+                if clipped then VulkanRenderer3d.writeShadowInset item.Inset i renderer.InstanceFields
                 i <- inc i
 
         // draw shadow surfaces
-        PhysicallyBased.drawPhysicallyBasedShadowSurfaces
-            shadowLightType.ShadowsUseCubeMap morphTargetWeights bones i renderer.InstanceFields mirrored surface.SurfaceMaterial surface.PhysicallyBasedGeometry
-            uniformsDescriptorSet pipeline renderer.VulkanContext
+        VulkanRenderer3d.drawShadowSurfaces
+            clipped shadowLightType.ShadowsUseCubeMap morphTargetWeights bones i mirrored surface
+            uniformsDescriptorSet pipeline renderer
 
         // track geometry instancing
         renderer.GeometryInstanced.Add surface.PhysicallyBasedGeometry |> ignore<bool>
@@ -6218,6 +6314,9 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         Pipeline.beginFrame renderer.IrradiancePipeline.Pipeline
         Pipeline.beginFrame renderer.EnvironmentFilterPipeline.Pipeline
         PhysicallyBased.beginPhysicallyBasedPipelines renderer.PhysicallyBasedPipelines
+        Pipeline.beginFrame renderer.ShadowStaticClippedPointPipeline.Pipeline
+        Pipeline.beginFrame renderer.ShadowStaticClippedSpotPipeline.Pipeline
+        Pipeline.beginFrame renderer.ShadowStaticClippedDirectionalPipeline.Pipeline
 
     /// Submit the commands recorded so far this frame and await their execution, then recycle the per-draw resources
     /// and tossed textures they used, so that a frame rerendering many light maps needs only as many of those as one
@@ -6812,29 +6911,58 @@ type [<ReferenceEquality>] VulkanRenderer3d =
         for item in renderTasks.DeferredStatic.Values do
             for entry in item do
                 if entry.Value.Count > 0 then
-                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfaces lightType.ShadowsUseCubeMap occlusionViewOpt [||] [||] entry.Value entry.Key.Mirrored entry.Key.StaticSurface uniformsDescriptorSet shadowStaticPipeline renderer
+                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfaces
+                        false lightType.ShadowsUseCubeMap occlusionViewOpt [||] [||]
+                        entry.Value entry.Key.Mirrored entry.Key.StaticSurface
+                        uniformsDescriptorSet shadowStaticPipeline renderer
 
         // deferred render static surface pre-batches shadows
         for item in renderTasks.DeferredStaticPreBatches.Values do
             for entry in item do
                 let struct (mirrored, surface, preBatch, _) = entry.Value
                 if preBatch.Length > 0 then
-                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfacePreBatch obstruction lightType lightFrustum occlusionViewOpt [||] [||] preBatch mirrored surface uniformsDescriptorSet shadowStaticPipeline renderer
+                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfacePreBatch
+                        false obstruction lightType lightFrustum occlusionViewOpt [||] [||]
+                        preBatch mirrored surface
+                        uniformsDescriptorSet shadowStaticPipeline renderer
         VulkanRenderer3d.endTiming true renderer
 
-        // deferred render static surface clipped shadows (TODO: consider implementing clipped shadow rendering.)
+        // prepare the clipped uniforms only if a caster needs them
+        let shadowStaticClippedPipeline =
+            match lightType with
+            | PointLight _ -> renderer.ShadowStaticClippedPointPipeline
+            | SpotLight _ -> renderer.ShadowStaticClippedSpotPipeline
+            | DirectionalLight _ | CascadedLight -> renderer.ShadowStaticClippedDirectionalPipeline
+        let mutable clippedDescriptorSetOpt = ValueNone
+        let inline getClippedDescriptorSet () =
+
+            // reuse the descriptor across ordinary and pre-batched draws
+            match clippedDescriptorSetOpt with
+            | ValueSome descriptorSet -> descriptorSet
+            | ValueNone ->
+                let descriptorSet = specify shadowStaticClippedPipeline
+                clippedDescriptorSetOpt <- ValueSome descriptorSet
+                descriptorSet
+
+        // deferred render static surface clipped shadows
         VulkanRenderer3d.beginTiming "Static Clipped" true renderer
         for item in renderTasks.DeferredStaticClipped.Values do
             for entry in item do
                 if entry.Value.Count > 0 then
-                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfaces lightType.ShadowsUseCubeMap occlusionViewOpt [||] [||] entry.Value entry.Key.Mirrored entry.Key.StaticSurface uniformsDescriptorSet shadowStaticPipeline renderer
+                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfaces
+                        true lightType.ShadowsUseCubeMap occlusionViewOpt [||] [||]
+                        entry.Value entry.Key.Mirrored entry.Key.StaticSurface
+                        (getClippedDescriptorSet ()) shadowStaticClippedPipeline renderer
 
-        // deferred render static surface pre-batches clipped shadows (TODO: consider implementing clipped shadow rendering.)
+        // deferred render static surface pre-batches clipped shadows
         for item in renderTasks.DeferredStaticClippedPreBatches.Values do
             for entry in item do
                 let struct (mirrored, surface, preBatch, _) = entry.Value
                 if preBatch.Length > 0 then
-                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfacePreBatch obstruction lightType lightFrustum occlusionViewOpt [||] [||] preBatch mirrored surface uniformsDescriptorSet shadowStaticPipeline renderer
+                    VulkanRenderer3d.renderPhysicallyBasedShadowSurfacePreBatch
+                        true obstruction lightType lightFrustum occlusionViewOpt [||] [||]
+                        preBatch mirrored surface
+                        (getClippedDescriptorSet ()) shadowStaticClippedPipeline renderer
         VulkanRenderer3d.endTiming true renderer
 
         // deferred render foliage shadows with the foliage shadow pipelines so that they cross-fade their levels of
@@ -6865,19 +6993,22 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 let parameters = entry.Value
                 if parameters.Count > 0 then
                     VulkanRenderer3d.renderPhysicallyBasedShadowSurfaces
-                        lightType.ShadowsUseCubeMap occlusionViewOpt surfaceKey.MorphTargetWeights surfaceKey.BoneTransforms parameters surfaceKey.Mirrored surfaceKey.AnimatedSurface animatedDescriptorSet shadowAnimatedPipeline renderer
+                        false lightType.ShadowsUseCubeMap occlusionViewOpt surfaceKey.MorphTargetWeights surfaceKey.BoneTransforms
+                        parameters surfaceKey.Mirrored surfaceKey.AnimatedSurface animatedDescriptorSet shadowAnimatedPipeline renderer
         VulkanRenderer3d.endTiming true renderer
 
         // forward render (static and animated) surface shadows
         VulkanRenderer3d.beginTiming "Forward" true renderer
         for struct (model, castShadow, presence, bounds, texCoordsOffset, properties, morphTargetWeights, boneTransformsOpt, surface) in renderTasks.ForwardSorted do
             if castShadow then
+
+                // keep forward shadows on the original static or animated pipeline
                 let (boneTransforms, forwardPipeline, forwardDescriptorSet) =
                     match boneTransformsOpt with
                     | ValueNone -> ([||], shadowStaticPipeline, uniformsDescriptorSet)
                     | ValueSome boneTransforms -> (boneTransforms, shadowAnimatedPipeline, animatedDescriptorSet)
                 VulkanRenderer3d.renderPhysicallyBasedShadowSurfaces
-                    lightType.ShadowsUseCubeMap occlusionViewOpt morphTargetWeights boneTransforms (List ([struct (model, castShadow, false, presence, bounds, texCoordsOffset, properties)]))
+                    false lightType.ShadowsUseCubeMap occlusionViewOpt morphTargetWeights boneTransforms (List ([struct (model, castShadow, false, presence, bounds, texCoordsOffset, properties)]))
                     model.Mirrored surface forwardDescriptorSet forwardPipeline renderer
         VulkanRenderer3d.endTiming true renderer
 
@@ -9410,6 +9541,24 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 physicallyBasedPassAttachments
                 context
 
+        // use the foliage descriptor layout for the static alpha test
+        let createClippedPipeline path ((color, depth) : Texture * Texture) =
+
+            // pair the static vertex layout with the target attachment formats
+            PhysicallyBased.createPhysicallyBasedShadowFoliagePipeline
+                path PhysicallyBased.StaticVertices [|color.ImageFormat|] depth.ImageFormat context
+
+        // match each shadow target format
+        let shadowStaticClippedPointPipeline =
+            createClippedPipeline Constants.Paths.PhysicallyBasedShadowStaticClippedPointShaderFilePath
+                physicallyBasedShadowAttachments.ShadowMapArrayAttachments
+        let shadowStaticClippedSpotPipeline =
+            createClippedPipeline Constants.Paths.PhysicallyBasedShadowStaticClippedSpotShaderFilePath
+                physicallyBasedShadowAttachments.ShadowTextureArrayAttachments
+        let shadowStaticClippedDirectionalPipeline =
+            createClippedPipeline Constants.Paths.PhysicallyBasedShadowStaticClippedDirectionalShaderFilePath
+                physicallyBasedShadowAttachments.ShadowTextureArrayAttachments
+
         // create shadow matrices flipped buffer
         let shadowMatricesFlipped = Array.zeroCreate<Matrix4x4> Constants.Render.ShadowMatricesMax
 
@@ -9664,6 +9813,9 @@ type [<ReferenceEquality>] VulkanRenderer3d =
               IrradiancePipeline = irradiancePipeline
               EnvironmentFilterPipeline = environmentFilterPipeline
               PhysicallyBasedPipelines = physicallyBasedPipelines
+              ShadowStaticClippedPointPipeline = shadowStaticClippedPointPipeline
+              ShadowStaticClippedSpotPipeline = shadowStaticClippedSpotPipeline
+              ShadowStaticClippedDirectionalPipeline = shadowStaticClippedDirectionalPipeline
               ShadowMatricesFlipped = shadowMatricesFlipped
               LightShadowIndices = dictPlus HashIdentity.Structural []
               LightsDesiringShadows = dictPlus HashIdentity.Structural []
@@ -9807,6 +9959,9 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             LightMap.destroyIrradiancePipeline renderer.IrradiancePipeline renderer.VulkanContext
             LightMap.destroyEnvironmentFilterPipeline renderer.EnvironmentFilterPipeline renderer.VulkanContext
             PhysicallyBased.destroyPhysicallyBasedPipelines renderer.PhysicallyBasedPipelines renderer.VulkanContext
+            PhysicallyBased.destroyPhysicallyBasedShadowPipeline renderer.ShadowStaticClippedPointPipeline renderer.VulkanContext
+            PhysicallyBased.destroyPhysicallyBasedShadowPipeline renderer.ShadowStaticClippedSpotPipeline renderer.VulkanContext
+            PhysicallyBased.destroyPhysicallyBasedShadowPipeline renderer.ShadowStaticClippedDirectionalPipeline renderer.VulkanContext
 
             // destroy omnipresent geometry
             CubeMap.destroyCubeMapGeometry renderer.CubeMapGeometry renderer.VulkanContext

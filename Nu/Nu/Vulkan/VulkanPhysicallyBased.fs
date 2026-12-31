@@ -5035,8 +5035,9 @@ module PhysicallyBased =
             // abort
             | None -> Log.warnOnce ("Cannot draw " + getTypeName pipeline + " because VkPipeline does not exist.")
 
-    /// Draw a batch of physically-based foliage shadow surfaces, clipped by their material's albedo alpha.
-    let drawPhysicallyBasedShadowFoliageSurfaces
+    /// Draw static or foliage shadows clipped by albedo alpha.
+    let internal drawPhysicallyBasedShadowClippedSurfaces
+        (mirrored : bool)
         (cubeMapFace : bool)
         (surfacesCount : int)
         (instanceFields : single array)
@@ -5072,7 +5073,7 @@ module PhysicallyBased =
 
                 // set up pipeline
                 DeviceApi.vkCmdBindPipeline (context.RenderCommandBuffer, VkPipelineBindPoint.Graphics, vkPipeline)
-                DeviceApi.vkCmdSetFrontFace (context.RenderCommandBuffer, VkFrontFace.CounterClockwise)
+                DeviceApi.vkCmdSetFrontFace (context.RenderCommandBuffer, if mirrored then VkFrontFace.Clockwise else VkFrontFace.CounterClockwise)
                 DeviceApi.vkCmdSetDepthTestEnable (context.RenderCommandBuffer, true)
                 DeviceApi.vkCmdSetDepthWriteEnable (context.RenderCommandBuffer, true)
                 DeviceApi.vkCmdSetDepthCompareOp (context.RenderCommandBuffer, VkCompareOp.Less)
@@ -5110,6 +5111,22 @@ module PhysicallyBased =
 
             // abort
             | None -> Log.warnOnce ("Cannot draw " + getTypeName pipeline + " because VkPipeline does not exist.")
+
+    /// Draw a batch of physically-based foliage shadow surfaces, clipped by their material's albedo alpha.
+    let drawPhysicallyBasedShadowFoliageSurfaces
+        (cubeMapFace : bool)
+        (surfacesCount : int)
+        (instanceFields : single array)
+        (material : PhysicallyBasedMaterial)
+        (materialRepeatSampler : Sampler)
+        (geometry : PhysicallyBasedGeometry)
+        (uniformsDescriptorSet : VkDescriptorSet)
+        (pipeline : PhysicallyBasedShadowPipeline)
+        (context : VulkanContext) =
+
+        // keep foliage's original winding
+        drawPhysicallyBasedShadowClippedSurfaces
+            false cubeMapFace surfacesCount instanceFields material materialRepeatSampler geometry uniformsDescriptorSet pipeline context
 
     /// End rendering a shadow.
     let endPhysicallyBasedShadow (context : VulkanContext) =
