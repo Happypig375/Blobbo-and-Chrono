@@ -6,6 +6,7 @@
 
 namespace Nu.Vulkan
 open System
+open System.Collections.Immutable
 open System.Numerics
 open System.Reflection
 open System.Runtime.InteropServices
@@ -331,6 +332,22 @@ type [<Struct>] RenderTiming =
       CpuMilliseconds : single
       GpuMilliseconds : single }
 
+/// The status of a frame's timestamp queries.
+[<RequireQualifiedAccess>]
+type RenderTimingStatus =
+    | Unavailable
+    | Empty
+    | Complete
+    | Partial
+    | ReadFailed
+    | Ambiguous
+
+/// Serial zero means no frame is available. Only completed scopes are included.
+type [<Struct>] RenderTimingSnapshot =
+    { Serial : int64
+      Status : RenderTimingStatus
+      Timings : ImmutableArray<RenderTiming> }
+
 /// Vulkan operations.
 [<AutoOpen>]
 module Vulkan =
@@ -412,7 +429,10 @@ module Hl =
 
     // the render timings of the latest frame measured
     let mutable private RenderTimingsLock = obj ()
-    let mutable private RenderTimings : RenderTiming array = [||]
+    let mutable private RenderTimingSerial = 0L
+    let internal NoRenderTimings =
+        { Serial = 0L; Status = RenderTimingStatus.Unavailable; Timings = ImmutableArray<RenderTiming>.Empty }
+    let mutable private RenderTimings = NoRenderTimings
 
     // draw counters, running for the frame being rendered and latched for the last frame rendered so that they can be
     // read from another thread without catching a frame partway through
@@ -526,13 +546,31 @@ module Hl =
             DrawCallCount <- inc DrawCallCount
             if drawScope then DrawScopeCount <- inc DrawScopeCount )
 
-    /// Set the render timings of the latest frame measured.
-    let internal setRenderTimings renderTimings =
-        lock RenderTimingsLock (fun () -> RenderTimings <- renderTimings)
+    /// Assign a unique serial to a submitted frame.
+    let internal nextRenderTimingSerial () =
 
-    /// Get the render timings of the latest frame measured, which are measured only under RenderTiming.
-    let getRenderTimings () =
+        // reserve zero for unavailable timings
+        Interlocked.Increment &RenderTimingSerial
+
+    /// Publish the frame and its timings together.
+    let internal setRenderTimings snapshot =
+
+        // replace the entire snapshot under the reader lock
+        lock RenderTimingsLock (fun () -> RenderTimings <- snapshot)
+
+    /// Get the latest snapshot, which may be retained across frames.
+    let getRenderTimingSnapshot () =
+
+        // read the serial and payload under the same lock
         lock RenderTimingsLock (fun () -> RenderTimings)
+
+    /// Get the latest complete timing tree, or an empty array if unavailable.
+    let getRenderTimings () =
+
+        // keep incomplete trees out of readers that infer parentage from depth
+        let snapshot = getRenderTimingSnapshot ()
+        if snapshot.Status = RenderTimingStatus.Complete then Array.ofSeq snapshot.Timings
+        else [||]
 
     /// Reset the running counts of draw events, latching them as the counts of the last frame rendered.
     let resetDrawCounters () =

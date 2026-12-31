@@ -6,6 +6,7 @@
 
 namespace Nu.Vulkan
 open System
+open System.Collections.Immutable
 open System.Diagnostics
 open System.Runtime.InteropServices
 open System.Collections.Generic
@@ -83,15 +84,24 @@ type PhysicalDevice =
             Some capabilities
         | SurfaceDestroyed -> None
 
-    /// Attempt to get the queue families.
-    static member private tryGetQueueFamilies vkPhysicalDevice =
-        
+    /// Get the properties of the device's queue families.
+    static member internal getQueueFamilyProperties vkPhysicalDevice =
+
         // get queue families' properties
         let mutable queueFamilyCount = 0u
         InstanceApi.vkGetPhysicalDeviceQueueFamilyProperties (vkPhysicalDevice, &&queueFamilyCount, nullPtr)
         let queueFamilyProps = Array.zeroCreate<VkQueueFamilyProperties> (int queueFamilyCount)
         use queueFamilyPropsPin = new ArrayPin<_> (queueFamilyProps)
         InstanceApi.vkGetPhysicalDeviceQueueFamilyProperties (vkPhysicalDevice, &&queueFamilyCount, queueFamilyPropsPin.Pointer)
+
+        // return the properties in device order
+        queueFamilyProps
+
+    /// Attempt to get the queue families.
+    static member private tryGetQueueFamilies vkPhysicalDevice =
+
+        // inspect the available families
+        let queueFamilyProps = PhysicalDevice.getQueueFamilyProperties vkPhysicalDevice
 
         // NOTE: it is *essential* to use the *first* compatible queue families in the array, *not* the last, as per
         // the tutorial and vortice vulkan sample. This was discovered this by accident because the queue families on
@@ -286,6 +296,100 @@ type [<ReferenceEquality>] ConcurrentCommandQueue =
         Hl.setObjectName VkObjectType.Queue (uint64 vkQueue.Handle) name
         { VkQueueLock_ = obj (); VkQueue_ = vkQueue }
 
+/// A completed scope is indexed by its opening query so parents precede children.
+type [<Struct>] private RenderScope =
+    { ScopeName : string
+      ScopeDepth : int
+      CpuTime : TimeSpan
+      EndQuery : int }
+
+/// Each frame in flight owns its timestamps until its render fence is signaled.
+type private RenderTimingFrame (capacity, bits : uint, period : single) =
+
+    // allocate query storage once per slot
+    let timestamps = Array.zeroCreate<uint64> capacity
+    let scopes = Array.zeroCreate<RenderScope> capacity
+
+    // allow for clock precision when bounding a full wrap
+    let mask = if bits = 64u then UInt64.MaxValue else (1UL <<< int bits) - 1UL
+    let millisecondsPerTick = double period / (TimeSpan.FromMilliseconds 1.0).TotalNanoseconds
+    let wrapMilliseconds = (double mask + 1.0) * millisecondsPerTick
+    let clockMargin = double TimeSpan.MillisecondsPerSecond / double Stopwatch.Frequency + 1.0 / double TimeSpan.TicksPerMillisecond
+
+    // track the current recording until retirement
+    let mutable started = 0L
+    let mutable serial = 0L
+    let mutable count = 0
+    let mutable partial = false
+    let mutable invalid = false
+
+    member this.Timestamps = timestamps
+    member this.Count = count
+    member this.Pending = serial <> 0L
+
+    member this.Begin () =
+
+        // bound all queries from the start of recording, including mid-frame submissions
+        started <- Stopwatch.GetTimestamp ()
+        Array.Clear (scopes, 0, count)
+        count <- 0
+        serial <- 0L
+        partial <- false
+        invalid <- false
+
+    member this.Reserve () =
+
+        // remember exhaustion even when every earlier scope closed
+        if count < capacity then
+            let index = count
+            count <- inc count
+            index
+        else
+            partial <- true
+            Log.warnOnce ("Render timestamps exhausted for a frame. Increase " + nameof Constants.Vulkan.RenderTimestampCountMax + ".")
+            -1
+
+    member this.Close name depth cpuTime startIndex endIndex =
+
+        // preserve opening order for nested scopes
+        scopes[startIndex] <- { ScopeName = name; ScopeDepth = depth; CpuTime = cpuTime; EndQuery = endIndex }
+
+    member this.Submit success finalizeFrame abandoned =
+
+        // assign identity at final submit before presentation can be skipped
+        if not success then invalid <- true
+        if finalizeFrame && not (invalid || abandoned) then serial <- Hl.nextRenderTimingSerial ()
+
+    member this.Retire success =
+
+        // reject readings that could span a full counter cycle
+        let elapsed = Stopwatch.GetElapsedTime started
+        let timings = ImmutableArray.CreateBuilder<RenderTiming> (count / 2)
+        let status =
+            if not success then RenderTimingStatus.ReadFailed
+            elif count = 0 then RenderTimingStatus.Empty
+            elif elapsed.TotalMilliseconds + clockMargin >= wrapMilliseconds then RenderTimingStatus.Ambiguous
+            else
+
+                // convert complete scopes in opening order using the graphics queue's counter width
+                for i in 0 .. dec count do
+                    let scope = scopes[i]
+                    if scope.EndQuery > i then
+                        let ticks = (timestamps[scope.EndQuery] - timestamps[i]) &&& mask
+                        timings.Add
+                            { Name = scope.ScopeName
+                              Depth = scope.ScopeDepth
+                              CpuMilliseconds = single scope.CpuTime.TotalMilliseconds
+                              GpuMilliseconds = single (double ticks * millisecondsPerTick) }
+
+                // detect both overflow and unmatched openings
+                if partial || timings.Count * 2 <> count then RenderTimingStatus.Partial
+                else RenderTimingStatus.Complete
+
+        // publish once and detach the results from the reusable slot
+        Hl.setRenderTimings { Serial = serial; Status = status; Timings = timings.DrainToImmutable () }
+        serial <- 0L
+
 /// Exposes the vulkan handles that must be globally accessible within the renderer.
 /// TODO: P1: group fields / properties by role rather than type.
 type [<ReferenceEquality>] VulkanContext =
@@ -311,9 +415,7 @@ type [<ReferenceEquality>] VulkanContext =
           TransientFence_ : VkFence
           TextureFence_ : VkFence
           RenderTimestampPools_ : VkQueryPool array // per frame in flight, empty when render timing is unavailable
-          RenderTimestampPeriod_ : single // nanoseconds per timestamp tick
-          RenderTimestampCounts_ : int array // timestamps written per frame in flight
-          RenderTimings_ : struct (string * int * TimeSpan * int * int) List array // name, depth, cpu time, gpu timestamps
+          RenderTimingFrames_ : RenderTimingFrame array
           RenderTimingsOpen_ : struct (string * int64 * int) Stack // name, cpu and gpu start of those not ended
           mutable FrameAbandoned_ : bool }
 
@@ -677,13 +779,23 @@ type [<ReferenceEquality>] VulkanContext =
         Hl.setObjectName VkObjectType.CommandPool commandPool.Handle name
         commandPool
 
-    /// Create a timestamp query pool for each frame in flight when render timing on a device that can time its
-    /// graphics work.
-    static member private createRenderTimestampPools (physicalDevice : PhysicalDevice) =
+    /// Get the selected graphics queue's timestamp width when timing is supported.
+    static member private getRenderTimestampBits (physicalDevice : PhysicalDevice) =
+
+        // avoid querying queue properties when timing is disabled
         let limits = physicalDevice.Properties.limits
         if  Constants.Render.RenderTiming &&
             limits.timestampComputeAndGraphics = VkBool32.True &&
-            limits.timestampPeriod > 0.0f then
+            Single.IsFinite limits.timestampPeriod && limits.timestampPeriod > 0.0f then
+            let families = PhysicalDevice.getQueueFamilyProperties physicalDevice.VkPhysicalDevice
+            families[int physicalDevice.GraphicsQueueFamily].timestampValidBits
+        else 0u
+
+    /// Create a timestamp query pool for each frame in flight with a usable counter.
+    static member private createRenderTimestampPools bits =
+
+        // disable timing for unsupported widths
+        if bits > 0u && bits <= 64u then
             Array.init Constants.Vulkan.FramesInFlight (fun i ->
                 let mutable info = VkQueryPoolCreateInfo ()
                 info.queryType <- VkQueryType.Timestamp
@@ -697,42 +809,33 @@ type [<ReferenceEquality>] VulkanContext =
     /// Write a timestamp of the current frame's gpu work, returning its index, or -1 when timestamps are unavailable
     /// or exhausted for the frame.
     static member private writeRenderTimestamp context =
+
+        // write only reserved queries
         if context.RenderTimestampPools_.Length > 0 then
-            let index = context.RenderTimestampCounts_[Hl.FrameIndex]
-            if index < Constants.Vulkan.RenderTimestampCountMax then
-                let queryPool = context.RenderTimestampPools_[Hl.FrameIndex]
-                DeviceApi.vkCmdWriteTimestamp (context.RenderCommandBuffer, VkPipelineStageFlags.AllCommands, queryPool, uint index)
-                context.RenderTimestampCounts_[Hl.FrameIndex] <- inc index
-                index
-            else
-                Log.warnOnce "Render timestamps exhausted for a frame; increase Constants.Vulkan.RenderTimestampCountMax."
-                -1
+            let index = context.RenderTimingFrames_[Hl.FrameIndex].Reserve ()
+            if index >= 0 then
+                let pool = context.RenderTimestampPools_[Hl.FrameIndex]
+                DeviceApi.vkCmdWriteTimestamp (context.RenderCommandBuffer, VkPipelineStageFlags.AllCommands, pool, uint index)
+            index
         else -1
 
-    /// Read back the render timings of the frame in flight that's just been awaited.
+    /// Retire submitted work without waiting for unwritten queries.
     static member private readRenderTimings context =
-        let timings = context.RenderTimings_[Hl.FrameIndex]
-        let timestampCount = context.RenderTimestampCounts_[Hl.FrameIndex]
-        if timings.Count > 0 && timestampCount > 0 then
-            let timestamps = Array.zeroCreate<uint64> timestampCount
-            use timestampsPin = new ArrayPin<_> (timestamps)
-            let result =
-                DeviceApi.vkGetQueryPoolResults
-                    (context.RenderTimestampPools_[Hl.FrameIndex], 0u, uint timestampCount,
-                     unativeint (timestampCount * sizeof<uint64>), NativePtr.toVoidPtr timestampsPin.Pointer, uint64 sizeof<uint64>,
-                     VkQueryResultFlags.Bit64)
-            if result = VkResult.Success then // NOTE: an abandoned frame's timestamps may never have been written.
-                let timingsOrdered = Seq.sortBy (fun struct (_, _, _, timestampStart, _) -> timestampStart) timings // parents first
-                let renderTimings =
-                    [|for struct (name, depth, cpuTime, timestampStart, timestampEnd) in timingsOrdered ->
-                        let ticks = timestamps[timestampEnd] - timestamps[timestampStart]
-                        { Name = name
-                          Depth = depth
-                          CpuMilliseconds = single cpuTime.TotalMilliseconds
-                          GpuMilliseconds = single ticks * context.RenderTimestampPeriod_ / 1000000.0f }|]
-                Hl.setRenderTimings renderTimings
-        timings.Clear ()
-        context.RenderTimestampCounts_[Hl.FrameIndex] <- 0
+
+        // retire submitted slots even if presentation was skipped later
+        let frame = context.RenderTimingFrames_[Hl.FrameIndex]
+        if frame.Pending then
+
+            // publish a fresh result even for an empty frame or a failed read
+            if frame.Count > 0 then
+                use pointer = fixed frame.Timestamps
+                let result =
+                    DeviceApi.vkGetQueryPoolResults
+                        (context.RenderTimestampPools_[Hl.FrameIndex], 0u, uint frame.Count,
+                         unativeint (frame.Count * sizeof<uint64>), NativePtr.toVoidPtr pointer,
+                         uint64 sizeof<uint64>, VkQueryResultFlags.Bit64)
+                frame.Retire (VkResult.Success = result)
+            else frame.Retire true
 
     /// Begin a timing of the current frame's gpu work and the cpu work that records it, labeled for debugging and
     /// profiling tools when render debugging and timed when render timing. Timings may nest, and every one begun must be
@@ -745,6 +848,8 @@ type [<ReferenceEquality>] VulkanContext =
 
     /// End the innermost timing of the current frame.
     static member endTiming (context : VulkanContext) =
+
+        // close the innermost scope when both timestamps fit
         if Hl.DebugUtilsEnabled || context.RenderTimestampPools_.Length > 0 then
             match context.RenderTimingsOpen_.TryPop () with
             | (true, struct (name, cpuStart, timestampStart)) ->
@@ -752,7 +857,8 @@ type [<ReferenceEquality>] VulkanContext =
                     let cpuTime = Stopwatch.GetElapsedTime cpuStart
                     let timestampEnd = VulkanContext.writeRenderTimestamp context
                     if timestampEnd > -1 then
-                        context.RenderTimings_[Hl.FrameIndex].Add struct (name, context.RenderTimingsOpen_.Count, cpuTime, timestampStart, timestampEnd)
+                        let frame = context.RenderTimingFrames_[Hl.FrameIndex]
+                        frame.Close name context.RenderTimingsOpen_.Count cpuTime timestampStart timestampEnd
                 Hl.endDebugLabel context.RenderCommandBuffer
             | (false, _) -> Log.warn "Render timing ended without one begun."
 
@@ -882,7 +988,13 @@ type [<ReferenceEquality>] VulkanContext =
 
             // submit commands
             Hl.insertQueueDebugLabel (if finalizeFrame then "Frame Submit" else "Render Submit") vkQueue
-            DeviceApi.vkQueueSubmit (vkQueue, 1u, &&submitInfo, renderFenceOpt) |> Hl.check
+            let result = DeviceApi.vkQueueSubmit (vkQueue, 1u, &&submitInfo, renderFenceOpt)
+            Hl.check result
+
+            // assign the serial only on the final successful submission
+            if context.RenderTimingFrames_.Length > 0 then
+                let frame = context.RenderTimingFrames_[Hl.FrameIndex]
+                frame.Submit (VkResult.Success = result) finalizeFrame context.FrameAbandoned_
 
         // advance cursor
         context.RenderCommandBuffersCursor_ <- inc context.RenderCommandBuffersCursor_
@@ -906,16 +1018,16 @@ type [<ReferenceEquality>] VulkanContext =
         // NOTE: on Android on my Galaxy A17, we have to put vkWaitForFences in a loop because it will return before
         // the given timeout with a VkResult.Timeout result (which I'm not sure is standard-conformant).
         let mutable renderFence = context.RenderFences_[Hl.FrameIndex]
-        let mutable waiting = true
-        while waiting do
-            let result = DeviceApi.vkWaitForFences (1u, &&renderFence, true, UInt64.MaxValue)
-            if result <> VkResult.Timeout then
-                waiting <- false
-                Hl.check result
+        let mutable result = VkResult.Timeout
+        while result = VkResult.Timeout do
+            result <- DeviceApi.vkWaitForFences (1u, &&renderFence, true, UInt64.MaxValue)
+        Hl.check result
         DeviceApi.vkResetFences (1u, &&renderFence) |> Hl.check
 
-        // read back the render timings of the frame that last used this frame in flight
-        if context.RenderTimestampPools_.Length > 0 then VulkanContext.readRenderTimings context
+        // read only after a successful wait
+        if context.RenderTimestampPools_.Length > 0 then
+            if result = VkResult.Success then VulkanContext.readRenderTimings context
+            else Hl.setRenderTimings Hl.NoRenderTimings
 
     /// Begin the frame.
     static member beginFrame resolveImage context =
@@ -936,7 +1048,10 @@ type [<ReferenceEquality>] VulkanContext =
         if context.RenderTimingsOpen_.Count > 0 then
             Log.warn "Render timings were begun without being ended last frame."
             context.RenderTimingsOpen_.Clear ()
+
+        // start a fresh recording for this slot
         if context.RenderTimestampPools_.Length > 0 then
+            context.RenderTimingFrames_[Hl.FrameIndex].Begin ()
             let queryPool = context.RenderTimestampPools_[Hl.FrameIndex]
             DeviceApi.vkCmdResetQueryPool (context.RenderCommandBuffer, queryPool, 0u, uint Constants.Vulkan.RenderTimestampCountMax)
 
@@ -1085,7 +1200,9 @@ type [<ReferenceEquality>] VulkanContext =
             let textureFence = Hl.createFence "Texture Fence" false
 
             // setup render timestamp pools when render timing
-            let renderTimestampPools = VulkanContext.createRenderTimestampPools physicalDevice
+            Hl.setRenderTimings Hl.NoRenderTimings
+            let timestampBits = VulkanContext.getRenderTimestampBits physicalDevice
+            let renderTimestampPools = VulkanContext.createRenderTimestampPools timestampBits
 
             // setup swapchain
             let surfaceFormat = VulkanContext.getSurfaceFormat physicalDevice.SurfaceFormats
@@ -1114,9 +1231,11 @@ type [<ReferenceEquality>] VulkanContext =
                   TransientFence_ = transientFence
                   TextureFence_ = textureFence
                   RenderTimestampPools_ = renderTimestampPools
-                  RenderTimestampPeriod_ = physicalDevice.Properties.limits.timestampPeriod
-                  RenderTimestampCounts_ = Array.zeroCreate Constants.Vulkan.FramesInFlight
-                  RenderTimings_ = Array.init Constants.Vulkan.FramesInFlight (fun _ -> List ())
+                  RenderTimingFrames_ =
+                    Array.init renderTimestampPools.Length (fun _ ->
+                        RenderTimingFrame
+                            (Constants.Vulkan.RenderTimestampCountMax, timestampBits,
+                             physicalDevice.Properties.limits.timestampPeriod))
                   RenderTimingsOpen_ = Stack ()
                   FrameAbandoned_ = false }
 
@@ -1129,6 +1248,8 @@ type [<ReferenceEquality>] VulkanContext =
     /// Clean-up a vulkan context.
     /// NOTE: intended to be invoked from the main thread.
     static member cleanUp context =
+
+        // wait for outstanding work before releasing frame resources
         DeviceApi.vkDeviceWaitIdle () |> Hl.check
         Swapchain.destroy context.Swapchain_
         for swapchainImageSemaphore in context.SwapchainImageSemaphores_ do DeviceApi.vkDestroySemaphore (swapchainImageSemaphore, nullPtr)
@@ -1139,7 +1260,12 @@ type [<ReferenceEquality>] VulkanContext =
         DeviceApi.vkDestroyCommandPool (context.RenderCommandPool_, nullPtr)
         DeviceApi.vkDestroyCommandPool (context.TransientCommandPool, nullPtr)
         DeviceApi.vkDestroyCommandPool (context.TextureCommandPool_, nullPtr)
+
+        // discard the last snapshot with its context
+        Hl.setRenderTimings Hl.NoRenderTimings
         for renderTimestampPool in context.RenderTimestampPools_ do DeviceApi.vkDestroyQueryPool (renderTimestampPool, nullPtr)
+
+        // release the device and its instance
         Vma.vmaDestroyAllocator context.VmaAllocator
         DeviceApi.vkDestroyDevice (nullPtr)
         Hl.destroySurface ()
