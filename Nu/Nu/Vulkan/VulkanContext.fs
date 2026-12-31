@@ -500,10 +500,16 @@ type [<ReferenceEquality>] VulkanContext =
     /// Create the debug messenger when validation layers are activated.
     /// TODO: try separate this from validation status, same for create instance debug.
     static member private tryCreateDebugMessenger validationLayersActivated info =
+
+        // only retain a messenger that can safely be destroyed during cleanup
         if validationLayersActivated then
             let mutable debugMessenger = Unchecked.defaultof<VkDebugUtilsMessengerEXT>
-            InstanceApi.vkCreateDebugUtilsMessengerEXT (&info, nullPtr, &debugMessenger) |> Hl.check
-            Some debugMessenger
+            let result = InstanceApi.vkCreateDebugUtilsMessengerEXT (&info, nullPtr, &debugMessenger)
+            if result = VkResult.Success && debugMessenger.IsNotNull then Some debugMessenger
+            else
+                if result = VkResult.Success then Log.error "vkCreateDebugUtilsMessengerEXT returned a null messenger."
+                else Hl.check result
+                None
         else None
 
     /// Select compatible physical device when available.
@@ -573,8 +579,8 @@ type [<ReferenceEquality>] VulkanContext =
         // fin
         physicalDeviceOpt
 
-    /// Create the logical device.
-    static member private createLogicalDevice instance (physicalDevice : PhysicalDevice) =
+    /// Attempt to create a logical device for the selected physical device.
+    static member private tryCreateLogicalDevice instance (physicalDevice : PhysicalDevice) =
 
         // configure MoltenVK features
         let portabilitySubsetExtensionName = NativePtr.spanToString Vulkan.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
@@ -628,9 +634,16 @@ type [<ReferenceEquality>] VulkanContext =
         info.ppEnabledExtensionNames <- extensionArrayWrap.Pointer
         info.pEnabledFeatures <- &&features
         let mutable device = Unchecked.defaultof<VkDevice>
-        InstanceApi.vkCreateDevice (physicalDevice.VkPhysicalDevice, &info, nullPtr, &device) |> Hl.check
-        SetDeviceApi (Vulkan.GetApi (instance, device))
-        device
+        let result = InstanceApi.vkCreateDevice (physicalDevice.VkPhysicalDevice, &info, nullPtr, &device)
+
+        // install device dispatch only after a successful call with a valid handle
+        if result = VkResult.Success && device.IsNotNull then
+            SetDeviceApi (Vulkan.GetApi (instance, device))
+            Some (physicalDevice, device)
+        else
+            if result = VkResult.Success then Log.error "vkCreateDevice returned a null device."
+            else Hl.check result
+            None
 
     /// Create the VMA allocator.
     static member private createVmaAllocator (physicalDevice : PhysicalDevice) device instance =
@@ -1017,6 +1030,16 @@ type [<ReferenceEquality>] VulkanContext =
                     submitInfo.pWaitDstStageMask <- &&stageFlagOpt
                     DeviceApi.vkQueueSubmit (vkQueue, submitInfo, VkFence.Null) |> Hl.check
 
+    /// Release the instance resources that exist before logical device creation.
+    static member private destroyInstance debugMessengerOpt =
+
+        // release instance children before their parent
+        Hl.destroySurface ()
+        match debugMessengerOpt with
+        | Some debugMessenger -> InstanceApi.vkDestroyDebugUtilsMessengerEXT (debugMessenger, nullPtr)
+        | None -> ()
+        InstanceApi.vkDestroyInstance nullPtr
+
     /// Attempt to create a VulkanContext.
     /// NOTE: this procedure is intended to be invoked from the main thread to satisfy the requirements of Mac and
     /// iOS surface creation, and possibly other platforms.
@@ -1037,12 +1060,9 @@ type [<ReferenceEquality>] VulkanContext =
         // create surface
         Hl.createSurface tryCreateVkSurface window instance
 
-        // attempt to select physical device
-        match VulkanContext.trySelectPhysicalDevice () with
-        | Some physicalDevice ->
-
-            // create device
-            let device = VulkanContext.createLogicalDevice instance physicalDevice
+        // require both devices before allocating resources or fetching queues
+        match VulkanContext.trySelectPhysicalDevice () |> Option.bind (VulkanContext.tryCreateLogicalDevice instance) with
+        | Some (physicalDevice, device) ->
 
             // create vma allocator
             let allocator = VulkanContext.createVmaAllocator physicalDevice device instance
@@ -1123,12 +1143,16 @@ type [<ReferenceEquality>] VulkanContext =
             // success
             Some vulkanContext
 
-        // failure
-        | None -> None
+        // release only instance resources when no device was created
+        | None ->
+            VulkanContext.destroyInstance debugMessengerOpt
+            None
 
     /// Clean-up a vulkan context.
     /// NOTE: intended to be invoked from the main thread.
     static member cleanUp context =
+
+        // stop device work before releasing its resources
         DeviceApi.vkDeviceWaitIdle () |> Hl.check
         Swapchain.destroy context.Swapchain_
         for swapchainImageSemaphore in context.SwapchainImageSemaphores_ do DeviceApi.vkDestroySemaphore (swapchainImageSemaphore, nullPtr)
@@ -1142,9 +1166,9 @@ type [<ReferenceEquality>] VulkanContext =
         for renderTimestampPool in context.RenderTimestampPools_ do DeviceApi.vkDestroyQueryPool (renderTimestampPool, nullPtr)
         Vma.vmaDestroyAllocator context.VmaAllocator
         DeviceApi.vkDestroyDevice (nullPtr)
-        Hl.destroySurface ()
-        match context.DebugMessengerOpt_ with Some debugMessenger -> InstanceApi.vkDestroyDebugUtilsMessengerEXT (debugMessenger, nullPtr) | None -> ()
-        InstanceApi.vkDestroyInstance nullPtr
+
+        // release the remaining instance resources
+        VulkanContext.destroyInstance context.DebugMessengerOpt_
 
 /// A container for resources to be destroyed once no frame in flight may still be using them.
 type 'r ResourceDumpster =
