@@ -345,23 +345,38 @@ module GamepadState =
         GamepadButtonStatesPrevious <- Array.zeroCreate Gamepads.Length
         GamepadButtonStatesCurrent <- Array.zeroCreate Gamepads.Length
 
+    /// Check whether a startup slot still has an attached gamepad.
+    let internal isGamepadConnected index =
+
+        // ignore invalid slots and handles that failed to open
+        index >= 0 && index < Gamepads.Length &&
+        not (NativePtr.isNullPtr Gamepads[index]) &&
+        (SDL3.SDL_GamepadConnected Gamepads[index] |> SDLBool.op_Implicit)
+
     /// Update the current gamepad button states from SDL.
     let internal update () =
+
+        // record one release edge when an active gamepad disconnects
         for i in 0 .. dec Gamepads.Length do
             let mutable buttonState = 0u
-            for j in 0 .. dec (int SDL_GamepadButton.SDL_GAMEPAD_BUTTON_COUNT) do
-                if SDL3.SDL_GetGamepadButton (Gamepads[i], enum<SDL_GamepadButton> j) |> SDLBool.op_Implicit then
-                    buttonState <- buttonState ||| (1u <<< j)
+            if isGamepadConnected i then
+                for j in 0 .. dec (int SDL_GamepadButton.SDL_GAMEPAD_BUTTON_COUNT) do
+                    if SDL3.SDL_GetGamepadButton (Gamepads[i], enum<SDL_GamepadButton> j) |> SDLBool.op_Implicit then
+                        buttonState <- buttonState ||| (1u <<< j)
             GamepadButtonStatesPrevious[i] <- GamepadButtonStatesCurrent[i]
             GamepadButtonStatesCurrent[i] <- buttonState
 
-    /// Get the number of open gamepads.
+    /// Get the number of startup slots, including disconnected gamepads.
     let internal getGamepadCount () =
         Array.length Gamepads
 
     /// Attempt to get the polling index of the open gamepad with the given SDL joystick instance id.
     let internal tryGetIndex (joystickId : SDL_JoystickID) =
-        Array.tryFindIndex (fun gamepad -> SDL3.SDL_GetGamepadID gamepad = joystickId) Gamepads
+
+        // skip failed opens without shifting the remaining event indices
+        Gamepads
+        |> Array.tryFindIndex (fun gamepad ->
+            not (NativePtr.isNullPtr gamepad) && SDL3.SDL_GetGamepadID gamepad = joystickId)
 
     /// Convert an SDL gamepad axis to a GamepadAxis.
     let internal toNuAxis axis =
@@ -425,44 +440,53 @@ module GamepadState =
 
     /// Get the given gamepad's left joystick axes.
     let internal getStickLeft index =
-        match Array.tryItem index Gamepads with
-        | Some gamepad ->
+
+        // ignore values retained by SDL after removal
+        if isGamepadConnected index then
+            let gamepad = Gamepads[index]
             let x = SDL3.SDL_GetGamepadAxis (gamepad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTX)
             let y = SDL3.SDL_GetGamepadAxis (gamepad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFTY)
             v2 (toNuAxisValue x) (toNuAxisValue y)
-        | None -> v2Zero
+        else v2Zero
 
     /// Get the given gamepad's right joystick axes.
     let internal getStickRight index =
-        match Array.tryItem index Gamepads with
-        | Some gamepad ->
+
+        // ignore values retained by SDL after removal
+        if isGamepadConnected index then
+            let gamepad = Gamepads[index]
             let x = SDL3.SDL_GetGamepadAxis (gamepad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHTX)
             let y = SDL3.SDL_GetGamepadAxis (gamepad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHTY)
             v2 (toNuAxisValue x) (toNuAxisValue y)
-        | None -> v2Zero
+        else v2Zero
 
     /// Get the given gamepad's left trigger axis.
     let internal getTriggerLeft index =
-        match Array.tryItem index Gamepads with
-        | Some gamepad ->
+
+        // ignore values retained by SDL after removal
+        if isGamepadConnected index then
+            let gamepad = Gamepads[index]
             let value = SDL3.SDL_GetGamepadAxis (gamepad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_LEFT_TRIGGER)
             toNuAxisValue value
-        | None -> 0.0f
+        else 0.0f
 
     /// Get the given gamepad's right trigger axis.
     let internal getTriggerRight index =
-        match Array.tryItem index Gamepads with
-        | Some gamepad ->
+
+        // ignore values retained by SDL after removal
+        if isGamepadConnected index then
+            let gamepad = Gamepads[index]
             let value = SDL3.SDL_GetGamepadAxis (gamepad, SDL_GamepadAxis.SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
             toNuAxisValue value
-        | None -> 0.0f
+        else 0.0f
 
     /// Check that the given gamepad's button is down.
     let internal isButtonDown index button =
-        let sdlButton = toSdlButton button
-        match Array.tryItem index Gamepads with
-        | Some gamepad -> SDL3.SDL_GetGamepadButton (gamepad, sdlButton)
-        | None -> false
+
+        // ignore values retained by SDL after removal
+        if isGamepadConnected index
+        then SDL3.SDL_GetGamepadButton (Gamepads[index], toSdlButton button)
+        else SDLBool.op_Implicit false
 
     /// Check that the given gamepad's button was just pressed.
     let internal isButtonPressed index button =

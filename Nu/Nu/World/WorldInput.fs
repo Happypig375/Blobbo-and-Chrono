@@ -219,10 +219,17 @@ module WorldInputModule =
             ignore (world : World)
             KeyboardState.isNumLocked ()
 
-        /// Get the number of open gamepad.
+        /// Get the number of startup slots, including disconnected gamepads.
         static member getGamepadCount world =
             ignore (world : World)
             GamepadState.getGamepadCount ()
+
+        /// Check whether the gamepad at a startup index is still connected.
+        static member isGamepadConnected index world =
+
+            // use the same slot as the button and axis queries
+            ignore (world : World)
+            GamepadState.isGamepadConnected index
 
         /// Convert a GamepadAxis to SDL's representation.
         static member toSdlAxis gamepadAxis world =
