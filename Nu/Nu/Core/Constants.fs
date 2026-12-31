@@ -313,6 +313,7 @@ module Render =
     let [<Literal>] ShadowMapsMax = 24
     let [<Literal>] ShadowCascadesMax = 1 // NOTE: remember to update SHADOW_CASCADES_MAX in shaders when changing this!
     let [<Literal>] ShadowCascadeLevels = 3 // NOTE: remember to update SHADOW_CASCADE_LEVELS_SIZE in shaders when changing this!
+    let [<Literal>] ShadowCascadeGatherMarginUlps = 16.0f // rounding allowance in units of the last place
     let [<Uniform>] mutable ShadowCascadeSplitLambda = match ConfigurationManager.AppSettings["ShadowCascadeSplitLambda"] with null -> 0.75f | value -> scvalue value // blend of logarithmic (1) and uniform (0) cascade splits
     let [<Literal>] ShadowCascadeDepthExtension = 1.0f // how far beyond each cascade toward the light, relative to the light cutoff, casters are gathered for pancaking
     let [<Literal>] ShadowCascadeRadiusSteps = 4.0f // steps per doubling that cascade radii are rounded up to

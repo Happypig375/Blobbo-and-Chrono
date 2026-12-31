@@ -27,7 +27,15 @@ module internal WorldModuleInternal2 =
     let internal ScreenTransitionMouseX2Id = Gen.id64
     let internal ScreenTransitionKeyboardKeyId = Gen.id64
 
+    type [<Struct>] ShadowCascadePass =
+        { View : Matrix4x4
+          Projection : Matrix4x4
+          CullFrustum : Frustum }
+
     (* Cached Collections *)
+    let internal ShadowCascadesCached =
+        Array.zeroCreate<ShadowCascadePass> Constants.Render.ShadowCascadeLevels
+    let internal ShadowCornersCached = Array.create Frustum.CornerCount v3Zero
     let internal EntitiesCached = List<Entity> ()
     let internal HashSet2dNormalCached = HashSet (QuadelementEqualityComparer ())
     let internal HashSet3dNormalCached = HashSet (OctelementEqualityComparer ())
@@ -2002,33 +2010,20 @@ module WorldModule2 =
                                     WorldModuleInternal2.ShadowCascadeRadii[radiusIndex] <- MathF.Pow (2.0f, ceil (MathF.Log2 sectionRadius * steps) / steps)
                                 (sectionCenterWorld, WorldModuleInternal2.ShadowCascadeRadii[radiusIndex])|]
 
-                        // compute cull frustum
-                        // NOTE: cascade spheres reach past the cutoff at the frustum's far corners, so the cull volume reaches
-                        // as far as they do, and further in depth to include casters toward the light (which get pancaked onto
-                        // cascade near planes).
+                        // keep the original sphere reach as a minimum for the shared gather
                         let cascadeDepthExtension = shadowFarDistance * Constants.Render.ShadowCascadeDepthExtension
-                        let cullReach = sections |> Array.map (fun (center, radius) -> (center - shadowOrigin).Magnitude + radius) |> Array.max
-                        let cullWidth = cullReach * 2.0f
+                        let cullReach =
+                            sections
+                            |> Array.map (fun (center, radius) -> (center - shadowOrigin).Magnitude + radius)
+                            |> Array.max
                         let cullView = Matrix4x4.CreateLookAt (shadowOrigin, shadowOrigin + shadowForward, shadowUp)
-                        let cullProjection = Matrix4x4.CreateOrthographic (cullWidth, cullWidth, -cascadeDepthExtension - cullReach, cascadeDepthExtension + cullReach)
-                        let cullFrustum = Frustum (cullView * cullProjection)
+                        let mutable halfWidth = cullReach
+                        let mutable halfDepth = cascadeDepthExtension + cullReach
 
-                        // use a finally block to free cached values
+                        // retain each snapped pass until the shared gather finishes
+                        let cascades = WorldModuleInternal2.ShadowCascadesCached
+                        let corners = WorldModuleInternal2.ShadowCornersCached
                         try
-
-                            // gather for all cascades for rendering once, then cull them per cascade below
-                            world.Timers.RenderGatherTimer.Restart ()
-                            let game = Nu.Game.Handle
-                            let screenOpt = World.getSelectedScreenOpt world
-                            let groups = match screenOpt with Some screen -> World.getGroups screen world | None -> Seq.empty
-                            let groupsInvisible =
-                                if world.Accompanied
-                                then hashSetPlus HashIdentity.Structural (Seq.filter (fun (group : Group) -> not (group.GetEditing world)) groups)
-                                else hashSetPlus HashIdentity.Structural []
-                            let shadowInterior = LightType.shouldShadowInterior CascadedLight
-                            World.getElements3dInFrustum (fun element -> element.CastShadow && Octelement.visibleInView shadowInterior true element) cullFrustum WorldModuleInternal2.HashSet3dNormalCached world
-                            World.getElements2dInView WorldModuleInternal2.HashSet2dNormalCached world
-                            world.Timers.RenderGatherTimer.Stop ()
 
                             // every cascade maps depth with the same scale so that exponential shadow depths (and thus
                             // shadow darkness) match across cascades; the scale spans the largest cascade plus the gather
@@ -2038,7 +2033,7 @@ module WorldModule2 =
                             let cascadeDiameterMax = sections |> Array.map (fun (_, radius) -> radius * 2.0f) |> Array.max
                             let cascadeDepthScale = cascadeDiameterMax + cascadeDepthExtension
 
-                            // render cascades
+                            // prepare cascades
                             for i in 0 .. dec Constants.Render.ShadowCascadeLevels do
 
                                 // snap the section center to whole shadow texels in light space so that static shadows
@@ -2073,6 +2068,48 @@ module WorldModule2 =
                                         (-sectionRadius, sectionRadius, -sectionRadius, sectionRadius, -sectionRadius - cascadeDepthExtension, sectionRadius)
                                 let cascadeCullFrustum = Frustum (sectionViewOrtho * cascadeCullProjection)
 
+                                // keep the cull frustum with its render matrices
+                                cascades[i] <-
+                                    { View = sectionViewOrtho
+                                      Projection = sectionProjectionOrtho
+                                      CullFrustum = cascadeCullFrustum }
+
+                                // include the snapped box even when its light basis differs slightly
+                                cascadeCullFrustum.GetCorners corners
+                                for corner in corners do
+                                    let point = corner.Transform cullView
+                                    halfWidth <- max halfWidth (max (abs point.X) (abs point.Y))
+                                    halfDepth <- max halfDepth (abs point.Z)
+
+                            // allow for rounding when extracting the gather planes and bounds
+                            let scale = cullView.Translation.Magnitude + max halfWidth halfDepth
+                            let margin = (System.MathF.BitIncrement scale - scale) * Constants.Render.ShadowCascadeGatherMarginUlps
+                            let width = (halfWidth + margin) * 2.0f
+                            let depth = halfDepth + margin
+                            let cullProjection = Matrix4x4.CreateOrthographic (width, width, -depth, depth)
+                            let cullFrustum = Frustum (cullView * cullProjection)
+
+                            // gather for all cascades for rendering once, then cull them per cascade below
+                            world.Timers.RenderGatherTimer.Restart ()
+                            let game = Nu.Game.Handle
+                            let screenOpt = World.getSelectedScreenOpt world
+                            let groups = match screenOpt with Some screen -> World.getGroups screen world | None -> Seq.empty
+                            let groupsInvisible =
+                                if world.Accompanied
+                                then hashSetPlus HashIdentity.Structural (Seq.filter (fun (group : Group) -> not (group.GetEditing world)) groups)
+                                else hashSetPlus HashIdentity.Structural []
+                            let shadowInterior = LightType.shouldShadowInterior CascadedLight
+                            World.getElements3dInFrustum (fun element -> element.CastShadow && Octelement.visibleInView shadowInterior true element) cullFrustum WorldModuleInternal2.HashSet3dNormalCached world
+                            World.getElements2dInView WorldModuleInternal2.HashSet2dNormalCached world
+                            world.Timers.RenderGatherTimer.Stop ()
+
+                            // render the prepared passes in cascade order
+                            for i in 0 .. dec cascades.Length do
+                                // restore the exact matrices used to bound the gather
+                                let sectionViewOrtho = cascades[i].View
+                                let sectionProjectionOrtho = cascades[i].Projection
+                                let cascadeCullFrustum = cascades[i].CullFrustum
+
                                 // cull the gathered casters to this cascade so smaller cascades don't draw everything, keeping
                                 // Omnipresent casters in every cascade just as the gather above does since their bounds don't
                                 // describe where they render
@@ -2090,6 +2127,7 @@ module WorldModule2 =
 
                         // free cached values
                         finally
+                            Array.Clear cascades
                             WorldModuleInternal2.HashSet3dNormalCached.Clear ()
                             WorldModuleInternal2.HashSet3dCascadeCached.Clear ()
                             WorldModuleInternal2.HashSet2dNormalCached.Clear ()
