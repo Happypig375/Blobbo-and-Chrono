@@ -1057,18 +1057,33 @@ module Hl =
              0u, nullPtr, 0u, nullPtr,
              1u, &&barrier)
 
-    /// Create an image view.
-    let createImageView name pixelFormat vkFormat mipLevel mipCount (layer : int) (layerCount : int) viewType imageAspect image =
+    /// Attempt to create an image view. Return VkImageView.Null when allocation fails.
+    let tryCreateImageView name pixelFormat vkFormat mipLevel mipCount (layer : int) (layerCount : int) viewType imageAspect image =
+
+        // describe the requested image range
         let mutable info = VkImageViewCreateInfo ()
         info.image <- image
         info.viewType <- viewType
         info.format <- vkFormat
         info.components <- makeComponentMapping pixelFormat
         info.subresourceRange <- makeSubresourceRange mipLevel mipCount layer layerCount imageAspect
-        let mutable imageView = Unchecked.defaultof<VkImageView>
-        DeviceApi.vkCreateImageView (&info, nullPtr, &imageView) |> check
-        setObjectName VkObjectType.ImageView imageView.Handle name
-        imageView
+
+        // discard the output on failure before naming the view
+        let mutable imageView = VkImageView.Null
+        match DeviceApi.vkCreateImageView (&info, nullPtr, &imageView) with
+        | VkResult.Success ->
+
+            // retain ownership until the caller receives the view
+            let mutable named = false
+            try
+                setObjectName VkObjectType.ImageView imageView.Handle name
+                named <- true
+                imageView
+            finally
+                if not named then DeviceApi.vkDestroyImageView (imageView, nullPtr)
+        | result ->
+            check result
+            VkImageView.Null
 
     /// Allocate an array of command buffers.
     let allocateCommandBuffers name count commandBufferLevel commandPool =

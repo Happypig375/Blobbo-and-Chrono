@@ -171,10 +171,15 @@ type SwapchainWrapper =
 
     /// Create the image views.
     static member private createImageViews format (images : VkImage array) =
+
+        // create one view for each swapchain image
         let imageViews = Array.zeroCreate<VkImageView> images.Length
         for i in 0 .. dec imageViews.Length do
             Hl.setObjectName VkObjectType.Image images[i].Handle ("Swapchain Image " + string i)
-            imageViews[i] <- Hl.createImageView ("Swapchain Image View " + string i) Rgba format 0 1 0 1 VkImageViewType.Image2D VkImageAspectFlags.Color images[i]
+            imageViews[i] <-
+                Hl.tryCreateImageView
+                    ("Swapchain Image View " + string i) Rgba format 0 1 0 1 VkImageViewType.Image2D
+                    VkImageAspectFlags.Color images[i]
         imageViews
 
     /// Attempt to create a swapchain wrapper.

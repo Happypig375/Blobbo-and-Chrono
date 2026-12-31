@@ -60,21 +60,25 @@ type AssetClient (textureClient : TextureClient, cubeMapClient : CubeMapClient, 
         for textureData in textureDataArray do
             match textureData with
             | Right (filePath, textureData) ->
-                let textureInternal =
-                    if is2d then
-                        let filtered = Hl.inferTextureFiltered2d filePath
-                        let textureInternal = TextureInternal.createFromData filePath filtered Uncompressed textureData RenderThread context
-                        EagerTexture textureInternal
-                    elif textureData.LazyLoadable then
-                        let textureInternal = TextureInternal.createFromData filePath true (Hl.inferTextureCompression filePath) textureData RenderThread context
-                        let lazyTexture = new LazyTexture (filePath, textureInternal)
-                        textureClient.LazyTextureQueue.Enqueue lazyTexture
-                        LazyTexture lazyTexture
-                    else
-                        Log.infoOnce "One or more textures for non-2D usage are not streamable; consider using the BlockCompress refinement with them for more efficient loading."
-                        let textureInternal = TextureInternal.createFromData filePath true (Hl.inferTextureCompression filePath) textureData RenderThread context
-                        EagerTexture textureInternal
-                textureClient.Textures[filePath] <- textureInternal
+
+                // choose the same filtering and compression for previews and eager loads
+                let filtered = not is2d || Hl.inferTextureFiltered2d filePath
+                let compression = if is2d then Uncompressed else Hl.inferTextureCompression filePath
+                let lazyLoad = not is2d && textureData.LazyLoadable
+                if not is2d && not lazyLoad then
+                    Log.infoOnce "One or more textures for non-2D usage are not streamable; consider using the BlockCompress refinement with them for more efficient loading."
+
+                // publish only complete textures and continue with the next decoded image on failure
+                match TextureInternal.tryCreateFromData filePath filtered compression textureData RenderThread context with
+                | Some textureInternal ->
+                    let texture =
+                        if lazyLoad then
+                            let lazyTexture = new LazyTexture (filePath, textureInternal)
+                            textureClient.LazyTextureQueue.Enqueue lazyTexture
+                            LazyTexture lazyTexture
+                        else EagerTexture textureInternal
+                    textureClient.Textures[filePath] <- texture
+                | None -> Log.info ("Could not allocate texture '" + filePath + "'.")
             | Left error -> Log.info error
 
         // run assimp scene loading ops
