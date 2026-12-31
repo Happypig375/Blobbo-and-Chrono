@@ -19,6 +19,35 @@ This repository hosts several projects, including -
 - the WIP prototype game sample for ['Zombie Game (Tentative Title)'](https://github.com/bryanedds/Nu/tree/zombie-game/Projects/Zombie%20Game) - [Demo Here!](https://github.com/bryanedds/Nu/releases/download/v21.0.0/Zombie.Game.v0.0.1.zip)
 - the commercial game demo for ['Omni Blade'](https://github.com/bryanedds/Nu/tree/omni-blade/Projects/Omni%20Blade) - [Full game available here!](https://bryanedds.itch.io/omni-blade)
 
+Depth and color for custom forward glass
+----------------------------------------
+
+A custom `PhysicallyBasedForwardStatic.frag` can reuse two images from deferred
+coloring without copying the frame. In set 0, binding 2 holds linear eye depth
+for stock geometry. Clear pixels have depth zero. Compare this depth with
+`depthOut = -(eye.view * position).z`. Hardware depth in `gl_FragCoord.z` has
+different units. Binding 3 holds color before composition. Neither image
+includes the later sky, water, lightning, precipitation or sorted transparency.
+Replacing the pane color can hide rain already drawn behind it.
+
+Insert [forwardGlass](Nu/Nu.Tests/ShaderExamples/ForwardGlass.glsl) before
+`main` and keep the original depth and alpha outputs. For example, after
+writing `depthOut`, use the following line for a transparent pane.
+
+```glsl
+compositionOut = vec4(forwardGlass(color, depthOut, vec2(1.5, -0.5), 0.25, 0.5), alpha);
+```
+
+The offset is in geometry pixels. Both images must match the viewport in size
+and the viewport must start at (0, 0). The last two arguments are the wet weight
+(zero keeps the dry color) and maximum depth change in eye units. Each of the
+four samples must lie on screen, behind the pane and within that distance of
+the center depth. Rejected samples keep their share of the dry color.
+
+Run `python3 Nu/Nu.Tests/ShaderExamples/ForwardGlass.py` with `glslangValidator`,
+`spirv-val` and a C++17 compiler (`c++`) on your path. It links the template
+shaders and checks sample selection and one color channel on the CPU.
+
 Getting Started with Nu
 =======================
 
