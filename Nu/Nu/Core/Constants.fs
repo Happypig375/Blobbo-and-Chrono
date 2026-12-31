@@ -23,6 +23,9 @@ module Runtime =
 [<RequireQualifiedAccess>]
 module Assimp =
 
+    let [<Literal>] internal TangentFlipped = 1uy
+    let [<Literal>] internal TangentRestored = 2uy
+
     let [<Literal>] PostProcessSteps =
         Assimp.PostProcessSteps.Triangulate |||
         Assimp.PostProcessSteps.GlobalScale |||

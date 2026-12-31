@@ -1948,10 +1948,53 @@ module AssimpContext =
     let private AssimpScenesCached =
         ConcurrentDictionary<string, Assimp.Scene> ()
 
+    let private alignGltfBitangents (mesh : Assimp.Mesh) =
+
+        // compare each triangle with the basis before Nu restores glTF's V coordinate
+        let coords = mesh.TextureCoordinateChannels[0]
+        let flipped = Constants.Assimp.TangentFlipped
+        let restored = Constants.Assimp.TangentRestored
+        let orientations = Array.zeroCreate<byte> mesh.VertexCount
+        for face in mesh.Faces do
+            if face.IndexCount = 3 then
+                let a = face.Indices[0]
+                let b = face.Indices[1]
+                let c = face.Indices[2]
+                let ab = coords[b] - coords[a]
+                let ac = coords[c] - coords[a]
+                let area = ab.X * ac.Y - ab.Y * ac.X
+                let edge = mesh.Vertices[b] - mesh.Vertices[a]
+                let surface = Assimp.Vector3D.Cross (edge, mesh.Vertices[c] - mesh.Vertices[a])
+                for i in face.Indices do
+                    let basis = Assimp.Vector3D.Cross (mesh.Tangents[i], mesh.BiTangents[i])
+                    let alignment = Assimp.Vector3D.Dot (surface, basis) * area
+                    if alignment > 0.0f then orientations[i] <- orientations[i] ||| flipped
+                    elif alignment < 0.0f then orientations[i] <- orientations[i] ||| restored
+
+        // reverse only vertices that consistently follow Assimp's flipped V coordinate
+        for i in 0 .. dec mesh.VertexCount do
+            if orientations[i] = flipped then mesh.BiTangents[i] <- -mesh.BiTangents[i]
+
     let private LoadScene (filePath : string) =
+
+        // import the scene with triangle faces intact
         let scene = AssimpContext.Value.ImportFile (filePath, Constants.Assimp.PostProcessSteps)
-        scene.IndexDatasToMetadata () // avoid polluting memory with face data
-        scene.ClearUnusedMeshData () // avoid polluting memory with unused mesh data
+
+        // align explicit glTF normal maps on the first texture channel
+        if filePath.EndsWith (".glb", StringComparison.OrdinalIgnoreCase) ||
+           filePath.EndsWith (".gltf", StringComparison.OrdinalIgnoreCase) then
+            for mesh in scene.Meshes do
+                if mesh.MaterialIndex >= 0 && mesh.MaterialIndex < scene.MaterialCount then
+                    let material = scene.Materials[mesh.MaterialIndex]
+                    if material.HasTextureNormal && material.TextureNormal.UVIndex = 0 &&
+                       mesh.HasTangentBasis && mesh.HasTextureCoords 0 &&
+                       mesh.TextureCoordinateChannels[0].Count = mesh.VertexCount &&
+                       mesh.Tangents.Count = mesh.VertexCount && mesh.BiTangents.Count = mesh.VertexCount then
+                        alignGltfBitangents mesh
+
+        // retain indices and discard unused attributes
+        scene.IndexDatasToMetadata ()
+        scene.ClearUnusedMeshData ()
         scene
 
     /// Attempt to load an assimp scene from the given file path, using an existing one if already loaded.
