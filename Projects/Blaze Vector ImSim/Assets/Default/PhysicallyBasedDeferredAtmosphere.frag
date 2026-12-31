@@ -228,6 +228,9 @@ vec3 computeSunDisc(vec3 direction, vec3 sunIrradiance)
 
 vec3 computeMoonDisc(vec3 direction)
 {
+    // skip a disabled moon before projecting or normalizing its brightness
+    if (atmosphere.moonAngularRadius <= 0.0) return vec3(0.0);
+
     // find where the direction meets the moon's disc, then shade the moon as a sphere lit by the sun, which gives its
     // phases on its own
     vec3 moonDirection = atmosphere.moonDirection;
@@ -243,7 +246,7 @@ vec3 computeMoonDisc(vec3 direction)
     vec3 normal = normalize(offset.x * right + offset.y * up - facing * moonDirection);
     float lit = max(dot(normal, atmosphere.sunDirection), 0.0);
     float maria = 0.75 + 0.25 * hash(floor(vec3(offset * 6.0, 1.0)));
-    float edge = smoothstep(1.0, 0.96, sqrt(offsetLengthSquared));
+    float edge = 1.0 - smoothstep(0.96, 1.0, sqrt(offsetLengthSquared));
     float solidAngle = PI * atmosphere.moonAngularRadius * atmosphere.moonAngularRadius;
     return vec3(atmosphere.moonBrightness / solidAngle * 1.5 * lit * maria * edge);
 }
