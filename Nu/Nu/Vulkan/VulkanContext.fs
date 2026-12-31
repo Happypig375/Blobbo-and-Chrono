@@ -868,8 +868,12 @@ type [<ReferenceEquality>] VulkanContext =
             let mutable renderSemaphoreOpt = VkSemaphore.Null
             let mutable renderFenceOpt = VkFence.Null
 
-            // wait for swapchain image and signal render semaphore and fence when finalizing frame
+            // fence the final submission even when there is no image to present
             if finalizeFrame then
+                renderFenceOpt <- context.RenderFences_[Hl.FrameIndex]
+
+            // pair the image wait and render signal with a successful acquisition
+            if finalizeFrame && not context.FrameAbandoned_ then
                 swapchainImageSemaphoreOpt <- context.SwapchainImageSemaphores_[Hl.FrameIndex]
                 stageFlagOpt <- VkPipelineStageFlags.AllCommands
                 submitInfo.waitSemaphoreCount <- 1u
@@ -878,7 +882,6 @@ type [<ReferenceEquality>] VulkanContext =
                 renderSemaphoreOpt <- context.RenderSemaphore
                 submitInfo.signalSemaphoreCount <- 1u
                 submitInfo.pSignalSemaphores <- &&renderSemaphoreOpt
-                renderFenceOpt <- context.RenderFences_[Hl.FrameIndex]
 
             // submit commands
             Hl.insertQueueDebugLabel (if finalizeFrame then "Frame Submit" else "Render Submit") vkQueue
@@ -953,12 +956,17 @@ type [<ReferenceEquality>] VulkanContext =
     /// End the frame.
     static member endFrame windowViewport resolveImage (context : VulkanContext) =
 
-        // attempt to blit the resolve image to the swapchain image, otherwise signal swapchain image semaphore manually
+        // acquire an image before recording the blit
         VulkanContext.withSwapchainWrapperOpt context $ function
             | Some swapchainWrapper ->
+                // publish the index only when the driver returned an image
                 let mutable imageIndex = Hl.ImageIndex
                 let result = DeviceApi.vkAcquireNextImageKHR (swapchainWrapper.VkSwapchain, UInt64.MaxValue, context.SwapchainImageSemaphores_[Hl.FrameIndex], VkFence.Null, &imageIndex)
-                Hl.setImageIndex imageIndex
+                if result = VkResult.Success || result = VkResult.SuboptimalKHR then
+                    Hl.setImageIndex imageIndex
+                else context.FrameAbandoned_ <- true
+
+                // retain the existing Android policy for usable suboptimal images
                 match result with
                 | VkResult.Success ->
                     let swapchainImage = swapchainWrapper.Images[int Hl.ImageIndex]
@@ -973,22 +981,21 @@ type [<ReferenceEquality>] VulkanContext =
                 | VkResult.ErrorOutOfDateKHR -> Hl.loseSurface ()
                 | VkResult.SuboptimalKHR -> () // NOTE: ignore for now since Android always signals this.
                 | result -> Hl.check result
-            | None ->
-                ConcurrentCommandQueue.withLock context.RenderQueue_ $ fun vkQueue ->
-                    let mutable swapchainImageSemaphore = context.SwapchainImageSemaphores_[Hl.FrameIndex]
-                    let mutable submitInfo = VkSubmitInfo ()
-                    submitInfo.signalSemaphoreCount <- 1u
-                    submitInfo.pSignalSemaphores <- &&swapchainImageSemaphore
-                    DeviceApi.vkQueueSubmit (vkQueue, submitInfo, VkFence.Null) |> Hl.check
+            | None -> ()
 
         // transition resolve image back to read
         Hl.recordTransitionLayout true 1 0 1 VkImageAspectFlags.Color ColorAttachmentWrite ColorAttachmentRead resolveImage context.RenderCommandBuffer
 
-        // end resolve rendering path, signaling render semaphore and fence
+        // submit the final commands with the frame fence
         VulkanContext.endRenderCommandBuffer true context
 
     /// Present the image back to the swapchain to appear on screen.
     static member present (context : VulkanContext) =
+
+        // remember whether the final submission signaled before rechecking the surface
+        let acquired = not context.FrameAbandoned_
+
+        // present the acquired image while the swapchain is still valid
         VulkanContext.withSwapchainWrapperOpt context $ function
             | Some swapchainWrapper ->
                 ConcurrentCommandQueue.withLock context.PresentQueue_ $ fun vkQueue ->
@@ -1007,7 +1014,9 @@ type [<ReferenceEquality>] VulkanContext =
                     | VkResult.ErrorOutOfDateKHR -> Hl.loseSurface ()
                     | VkResult.SuboptimalKHR -> () // NOTE: ignore for now since Android always signals this.
                     | result -> Hl.check result
-            | None ->
+
+            // drain the render semaphore only if the surface became unavailable after acquisition
+            | None when acquired ->
                 ConcurrentCommandQueue.withLock context.PresentQueue_ $ fun vkQueue ->
                     let mutable renderSemaphore = context.RenderSemaphore
                     let mutable submitInfo = VkSubmitInfo ()
@@ -1016,6 +1025,7 @@ type [<ReferenceEquality>] VulkanContext =
                     submitInfo.pWaitSemaphores <- &&renderSemaphore
                     submitInfo.pWaitDstStageMask <- &&stageFlagOpt
                     DeviceApi.vkQueueSubmit (vkQueue, submitInfo, VkFence.Null) |> Hl.check
+            | None -> ()
 
     /// Attempt to create a VulkanContext.
     /// NOTE: this procedure is intended to be invoked from the main thread to satisfy the requirements of Mac and
