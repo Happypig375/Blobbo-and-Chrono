@@ -397,9 +397,7 @@ type [<ReferenceEquality>] VulkanRenderer2d =
             for assetEntry in assetsExisting do
                 let assetName = assetEntry.Key
                 let (lastWriteTime, asset, renderAsset) = assetEntry.Value
-                let lastWriteTime' =
-                    try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                    with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                let lastWriteTime' = Asset.getLastWriteTime Log.info asset.FilePath
                 if lastWriteTime < lastWriteTime'
                 then assetsToFree.Add (assetName, (asset, renderAsset))
                 else assetsToKeep.Add (assetName, (lastWriteTime, asset, renderAsset))
@@ -425,9 +423,7 @@ type [<ReferenceEquality>] VulkanRenderer2d =
             for asset in assetsToLoad do
                 match VulkanRenderer2d.tryLoadRenderAsset renderPackage.PackageState asset renderer with
                 | Some renderAsset ->
-                    let lastWriteTime =
-                        try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                        with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                    let lastWriteTime = Asset.getLastWriteTime Log.info asset.FilePath
                     assetsLoaded[asset.AssetTag.AssetName] <- (lastWriteTime, asset, renderAsset)
                 | None -> ()
 

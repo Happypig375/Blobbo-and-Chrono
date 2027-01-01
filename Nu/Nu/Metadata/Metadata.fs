@@ -155,9 +155,7 @@ module Metadata =
                     vsync {
                         match tryGenerateAssetMetadata asset with
                         | Some metadata ->
-                            let lastWriteTime =
-                                try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                                with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                            let lastWriteTime = Asset.getLastWriteTime Log.info asset.FilePath
                             return Some (asset.AssetTag.AssetName, (lastWriteTime, asset.FilePath, metadata))
                         | None -> return None })
                 |> Vsync.Parallel
@@ -219,9 +217,7 @@ module Metadata =
                     for assetEntry in assetsExisting do
                         let assetName = assetEntry.Key
                         let (lastWriteTime, filePath, audioAsset) = assetEntry.Value
-                        let lastWriteTime' =
-                            try DateTimeOffset (File.GetLastWriteTime filePath)
-                            with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                        let lastWriteTime' = Asset.getLastWriteTime Log.info filePath
                         if lastWriteTime >= lastWriteTime' then
                             assetsToKeep.Add (assetName, (lastWriteTime, filePath, audioAsset))
 
@@ -236,9 +232,7 @@ module Metadata =
                     for asset in assetsToLoad do
                         match tryGenerateAssetMetadata asset with
                         | Some assetMetadata ->
-                            let lastWriteTime =
-                                try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                                with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                            let lastWriteTime = Asset.getLastWriteTime Log.info asset.FilePath
                             assetsLoaded[asset.AssetTag.AssetName] <- (lastWriteTime, asset.FilePath, assetMetadata)
                         | None -> ()
 

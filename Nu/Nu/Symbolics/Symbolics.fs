@@ -50,9 +50,13 @@ module Symbolics =
 
     /// Attempt to load a symbol package with the given name.
     let tryLoadSymbolPackage packageName metadata symbolics =
+
+        // collect the symbols for this package
         let assetGraph = AssetGraph.makeFromFileOpt Assets.Global.AssetGraphFilePath
         match AssetGraph.tryCollectAssetsFromPackage (Some Constants.Associations.Symbol) packageName assetGraph with
         | Right assets ->
+
+            // find or create the package
             let symbolPackage =
                 match Dictionary.tryFind packageName symbolics.SymbolPackages with
                 | Some symbolPackage -> symbolPackage
@@ -60,12 +64,12 @@ module Symbolics =
                     let symbolPackage = { Assets = dictPlus StringComparer.Ordinal []; PackageState = () }
                     symbolics.SymbolPackages[packageName] <- symbolPackage
                     symbolPackage
+
+            // store each loaded symbol with its file timestamp
             for asset in assets do
                 match tryLoadSymbol3 metadata packageName asset with
                 | Some symbol ->
-                    let lastWriteTime =
-                        try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                        with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                    let lastWriteTime = Asset.getLastWriteTime Log.info asset.FilePath
                     symbolPackage.Assets[asset.AssetTag.AssetName] <- (lastWriteTime, asset, symbol)
                 | None -> ()
         | Left error ->

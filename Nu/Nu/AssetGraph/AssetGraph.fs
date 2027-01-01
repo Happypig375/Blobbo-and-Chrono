@@ -72,10 +72,25 @@ module Asset =
           Refinements = refinements
           Associations = associations }
 
+    /// Get an asset file's last write time, logging a failed read and returning the minimum timestamp.
+    let getLastWriteTime log (filePath : string) =
+
+        // keep the fallback in UTC since converting the minimum from local time can underflow
+        try DateTimeOffset (File.GetLastWriteTime filePath)
+        with exn ->
+            log ("Asset file write time read error due to: " + scstring exn)
+            DateTimeOffset.MinValue
+
 /// Tracks assets as well as their originating file paths.
 type [<ReferenceEquality>] Package<'a, 's> =
     { Assets : Dictionary<string, DateTimeOffset * Asset * 'a>
       PackageState : 's }
+
+    /// Store a user-defined asset without a file timestamp.
+    static member addUserDefinedAsset (asset : Asset) value (package : Package<'a, 's>) =
+
+        // use the offset-aware minimum directly for assets created at run time
+        package.Assets[asset.AssetTag.AssetName] <- (DateTimeOffset.MinValue, asset, value)
 
 /// A dictionary of asset packages.
 type Packages<'a, 's> = Dictionary<string, Package<'a, 's>>

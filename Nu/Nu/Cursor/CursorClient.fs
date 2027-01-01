@@ -159,9 +159,7 @@ type [<ReferenceEquality>] SdlCursorClient =
             // package since loading their replacements may fail
             let assetsToKeep = HashSet ()
             for KeyValue (assetName, (lastWriteTime, asset, cursor)) in Array.ofSeq cursorPackage.Assets do // eager evaluation
-                let lastWriteTime' =
-                    try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                    with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                let lastWriteTime' = Asset.getLastWriteTime Log.info asset.FilePath
                 if lastWriteTime = lastWriteTime'
                 then assetsToKeep.Add assetName |> ignore
                 else
@@ -173,9 +171,7 @@ type [<ReferenceEquality>] SdlCursorClient =
                 if not (assetsToKeep.Contains asset.AssetTag.AssetName) then
                     match SdlCursorClient.tryLoadCursorAsset asset with
                     | Some cursorAsset ->
-                        let lastWriteTime =
-                            try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                            with exn -> Log.warn ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                        let lastWriteTime = Asset.getLastWriteTime Log.warn asset.FilePath
                         cursorPackage.Assets[asset.AssetTag.AssetName] <- (lastWriteTime, asset, cursorAsset)
                     | None -> ()
 

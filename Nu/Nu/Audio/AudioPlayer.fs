@@ -188,11 +188,7 @@ type [<ReferenceEquality>] SdlAudioPlayer =
             for assetEntry in assetsExisting do
                 let assetName = assetEntry.Key
                 let (lastWriteTime, asset, audioAsset) = assetEntry.Value
-                let lastWriteTime' =
-                    try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                    with exn ->
-                        Log.info ("Asset file write time read error due to: " + scstring exn)
-                        DateTimeOffset.MinValue.DateTime
+                let lastWriteTime' = Asset.getLastWriteTime Log.info asset.FilePath
                 if lastWriteTime < lastWriteTime'
                 then assetsToFree.Add (assetName, audioAsset)
                 else assetsToKeep.Add (assetName, (lastWriteTime, asset, audioAsset))
@@ -215,11 +211,7 @@ type [<ReferenceEquality>] SdlAudioPlayer =
             for asset in assetsToLoad do
                 match SdlAudioPlayer.tryLoadAudioAsset asset audioPlayer with
                 | Some audioAsset ->
-                    let lastWriteTime =
-                        try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                        with exn ->
-                            Log.info ("Asset file write time read error due to: " + scstring exn)
-                            DateTimeOffset.MinValue.DateTime
+                    let lastWriteTime = Asset.getLastWriteTime Log.info asset.FilePath
                     assetsLoaded[asset.AssetTag.AssetName] <- (lastWriteTime, asset, audioAsset)
                 | None -> ()
 

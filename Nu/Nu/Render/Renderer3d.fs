@@ -2733,9 +2733,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                 let (lastWriteTime, asset, renderAsset) = assetEntry.Value
                 let lastWriteTime' =
                     if String.IsNullOrEmpty asset.FilePath then lastWriteTime // created at runtime, so no file can be newer
-                    else
-                        try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                        with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                    else Asset.getLastWriteTime Log.info asset.FilePath
                 if lastWriteTime < lastWriteTime'
                 then assetsToFree.Add (assetName, (asset, renderAsset))
                 else assetsToKeep.Add (assetName, (lastWriteTime, asset, renderAsset))
@@ -2761,9 +2759,7 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             for asset in assetsToLoad do
                 match VulkanRenderer3d.tryLoadRenderAsset renderPackage.PackageState asset renderer with
                 | Some renderAsset ->
-                    let lastWriteTime =
-                        try DateTimeOffset (File.GetLastWriteTime asset.FilePath)
-                        with exn -> Log.info ("Asset file write time read error due to: " + scstring exn); DateTimeOffset.MinValue.DateTime
+                    let lastWriteTime = Asset.getLastWriteTime Log.info asset.FilePath
                     assetsLoaded[asset.AssetTag.AssetName] <- (lastWriteTime, asset, renderAsset)
                 | None -> ()
 
@@ -3025,17 +3021,19 @@ type [<ReferenceEquality>] VulkanRenderer3d =
             let textureInternal = TextureInternal.createFromData (string assetTag) true Uncompressed (TextureDataDotNet (metadata, pixels)) RenderThread renderer.VulkanContext
             let texture = EagerTexture textureInternal
 
-            // assign texture as appropriate render package asset
+            // store the user-defined texture in the target package
             let asset = Asset.make assetTag "" [] (Set.singleton Constants.Associations.Render3d)
+            let renderAsset = TextureAsset texture
             match renderer.RenderPackages.TryGetValue assetTag.PackageName with
-            | (true, package) -> package.Assets[assetTag.AssetName] <- (DateTimeOffset.MinValue.DateTime, asset, TextureAsset texture)
+            | (true, package) -> Package.addUserDefinedAsset asset renderAsset package
             | (false, _) ->
                 let assetClient =
                     AssetClient
                         (TextureClient (Some renderer.LazyTextureQueues),
                          CubeMapClient (),
                          PhysicallyBasedSceneClient ())
-                let package = { Assets = Dictionary.singleton StringComparer.Ordinal assetTag.AssetName (DateTimeOffset.MinValue.DateTime, asset, TextureAsset texture); PackageState = assetClient }
+                let package = { Assets = Dictionary StringComparer.Ordinal; PackageState = assetClient }
+                Package.addUserDefinedAsset asset renderAsset package
                 renderer.RenderPackages[assetTag.PackageName] <- package
 
         // attempted to replace a loaded asset
@@ -3195,19 +3193,19 @@ type [<ReferenceEquality>] VulkanRenderer3d =
                   SceneOpt = None
                   PhysicallyBasedHierarchy = hierarchy }
 
-            // assign model as appropriate render package asset
+            // store the user-defined model in the target package
+            let asset = Asset.make assetTag "" [] (Set.singleton Constants.Associations.Render3d)
+            let renderAsset = StaticModelAsset (true, model)
             match renderer.RenderPackages.TryGetValue assetTag.PackageName with
-            | (true, package) ->
-                let asset = Asset.make assetTag "" [] (Set.singleton Constants.Associations.Render3d)
-                package.Assets[assetTag.AssetName] <- (DateTimeOffset.MinValue.DateTime, asset, StaticModelAsset (true, model))
+            | (true, package) -> Package.addUserDefinedAsset asset renderAsset package
             | (false, _) ->
                 let assetClient =
                     AssetClient
                         (TextureClient (Some renderer.LazyTextureQueues),
                          CubeMapClient (),
                          PhysicallyBasedSceneClient ())
-                let asset = Asset.make assetTag "" [] (Set.singleton Constants.Associations.Render3d)
-                let package = { Assets = Dictionary.singleton StringComparer.Ordinal assetTag.AssetName (DateTimeOffset.MinValue.DateTime, asset, StaticModelAsset (true, model)); PackageState = assetClient }
+                let package = { Assets = Dictionary StringComparer.Ordinal; PackageState = assetClient }
+                Package.addUserDefinedAsset asset renderAsset package
                 renderer.RenderPackages[assetTag.PackageName] <- package
 
         // attempted to replace a loaded asset
